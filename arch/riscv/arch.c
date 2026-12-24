@@ -57,7 +57,7 @@ static inline uint32_t read_mstatus(void)
 
 static inline void write_mstatus(uint32_t val)
 {
-	__asm__ volatile("csrw mstatus, %0" :: "r"(val));
+	__asm__ volatile("csrw mstatus, %0" :: "r"(val) : "memory");
 }
 
 static inline uint32_t read_mcause(void)
@@ -70,12 +70,12 @@ static inline uint32_t read_mcause(void)
 
 static inline void clear_mstatus_mie(void)
 {
-	__asm__ volatile("csrc mstatus, %0" :: "r"(MSTATUS_MIE_BIT));
+	__asm__ volatile("csrc mstatus, %0" :: "r"(MSTATUS_MIE_BIT) : "memory");
 }
 
 static inline void set_mstatus_mie(void)
 {
-	__asm__ volatile("csrs mstatus, %0" :: "r"(MSTATUS_MIE_BIT));
+	__asm__ volatile("csrs mstatus, %0" :: "r"(MSTATUS_MIE_BIT) : "memory");
 }
 
 static uint32_t user_mstatus_init(void)
