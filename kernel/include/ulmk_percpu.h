@@ -57,12 +57,14 @@ struct ulmk_percpu {
 
 extern struct ulmk_percpu g_ulmk_percpu[ULMK_NR_CPUS];
 
-static inline struct ulmk_percpu *ulmk_percpu(void)
+static inline __attribute__((always_inline))
+struct ulmk_percpu *ulmk_percpu(void)
 {
 	uint32_t id = ulmk_arch_cpu_id();
 
-	if (id >= (uint32_t)ULMK_NR_CPUS)
+	if (id >= (uint32_t)ULMK_NR_CPUS) {
 		id = 0u;
+	}
 	return &g_ulmk_percpu[id];
 }
 

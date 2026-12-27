@@ -77,8 +77,23 @@ void              ulmk_arch_cpu_irq_enable(void);
 void              ulmk_arch_cpu_irq_disable(void);
 void              ulmk_arch_cpu_idle(void);
 void              ulmk_arch_cpu_halt(void);
-uint32_t          ulmk_arch_cpu_clz(uint32_t val);
-uint32_t          ulmk_arch_cpu_id(void);
+
+/* Avoid a CSA round trip for single-instruction scheduler primitives. */
+static inline __attribute__((always_inline)) uint32_t ulmk_arch_cpu_clz(uint32_t val)
+{
+	uint32_t result;
+
+	__asm__("clz %0, %1" : "=d"(result) : "d"(val));
+	return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t ulmk_arch_cpu_id(void)
+{
+	uint32_t id;
+
+	__asm__ volatile("mfcr %0, 0xFE1C" : "=d"(id));
+	return id & 0x7u;
+}
 
 void              ulmk_arch_spin_lock(ulmk_spinlock_t *lock);
 void              ulmk_arch_spin_unlock(ulmk_spinlock_t *lock);

@@ -88,14 +88,6 @@ void ulmk_arch_cpu_halt(void)
 		;
 }
 
-uint32_t ulmk_arch_cpu_clz(uint32_t val)
-{
-	uint32_t result;
-
-	__asm__("clz %0, %1" : "=d"(result) : "d"(val));
-	return result;
-}
-
 #if ULMK_CONFIG_SYSCALL_WCET
 /* CCTRL: CM=bit0, CE=bit1 (TC1.6 Vol1 §12.11). Normal free-run: CE=1. */
 #define CCTRL_CE	(1u << 1)
@@ -1563,18 +1555,6 @@ void ulmk_arch_tick_ack(void)
 /* =========================================================================
  * SMP — CPU id / spin / IPI (secondary start is phase-B / board-specific)
  * ========================================================================= */
-
-#ifndef CSFR_CORE_ID
-#define CSFR_CORE_ID	0xFE1Cu
-#endif
-
-uint32_t ulmk_arch_cpu_id(void)
-{
-	uint32_t id;
-
-	__asm__ volatile("mfcr %0, %1" : "=d"(id) : "i"(CSFR_CORE_ID));
-	return id & 0x7u;
-}
 
 void ulmk_arch_spin_lock(ulmk_spinlock_t *lock)
 {
