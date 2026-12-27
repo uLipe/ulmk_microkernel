@@ -5,22 +5,23 @@
  */
 
 #include <stdint.h>
-#include "../../../test_support.h"
+#include <ulmk/board.h>
 #include <ulmk/microkernel.h>
+#include <board_console.h>
 
-extern int csa_ctx_early_passed(void);
+/* Publish the result without a userspace call into kernel text. */
+uint32_t csa_ctx_passes;
 
 void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
-	(void)info;
-
-	ulmk_printk("ctx_early_tricore: start\n");
-
-	if (csa_ctx_early_passed()) {
-		ulmk_printk("ctx_early_tricore: PASS\n");
-		ulmk_sim_exit(0);
+	if (board_console_start(info) == ULMK_TID_INVALID) {
+		ulmk_board_sim_exit(1);
+	}
+	if (csa_ctx_passes == 2u) {
+		board_console_puts("ctx_early_tricore: PASS\n");
+		ulmk_board_sim_exit(0);
 	}
 
-	ulmk_printk("ctx_early_tricore: FAIL\n");
-	ulmk_sim_exit(1);
+	board_console_puts("ctx_early_tricore: FAIL\n");
+	ulmk_board_sim_exit(1);
 }

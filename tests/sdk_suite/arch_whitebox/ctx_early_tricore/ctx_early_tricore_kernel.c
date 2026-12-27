@@ -11,6 +11,7 @@
 #define EXPECTED_ARG	((void *)0xC0FFEE42u)
 
 static volatile uintptr_t g_ctx_early_result;
+extern uint32_t csa_ctx_passes;
 
 static ulmk_arch_ctx_t g_ctx_root;
 static ulmk_arch_ctx_t g_ctx_worker;
@@ -36,12 +37,15 @@ void csa_ctx_run_early(void)
 
 	ulmk_arch_ctx_switch(&g_ctx_root, &g_ctx_worker);
 
-	if (g_ctx_early_result == (uintptr_t)EXPECTED_ARG)
+	if (g_ctx_early_result == (uintptr_t)EXPECTED_ARG) {
+		csa_ctx_passes = 1u;
 		ulmk_printk("ctx_early_tricore: early arg pass — OK\n");
-	else
+	} else {
 		ulmk_printk("ctx_early_tricore: early arg pass — FAIL\n");
+	}
 
 	ulmk_arch_ctx_free(&g_ctx_worker);
+	g_ctx_early_result = 0u;
 	ulmk_arch_ctx_init(&g_ctx_worker,
 			    worker_fn,
 			    EXPECTED_ARG,
@@ -49,9 +53,7 @@ void csa_ctx_run_early(void)
 			    ULMK_PRIV_KERNEL);
 	ulmk_arch_ctx_switch(&g_ctx_root, &g_ctx_worker);
 	ulmk_arch_ctx_free(&g_ctx_worker);
-}
-
-int csa_ctx_early_passed(void)
-{
-	return g_ctx_early_result == (uintptr_t)EXPECTED_ARG;
+	if (g_ctx_early_result == (uintptr_t)EXPECTED_ARG) {
+		csa_ctx_passes++;
+	}
 }
