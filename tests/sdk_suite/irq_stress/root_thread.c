@@ -7,9 +7,8 @@
  * (irq_sw handshake: RDY → wait IRQ → ack → RDY; FIN when done).
  */
 #include "sdk_test_util.h"
-#include <board_config.h>
+#include "sdk_irq_trigger.h"
 
-#define SRC_SETR_BIT	(1u << 26)
 #define IRQ_BIT_IDX	0u
 #define IRQ_MASK	(1u << IRQ_BIT_IDX)
 #define BIT_RDY		(1u << 1)
@@ -18,38 +17,19 @@
 #define REBIND_N	8
 #define PREEMPT_N	16
 
-#define UL_NVIC_SRC(irq)	(0x8000u | ((uint32_t)(irq) & 0x7FFFu))
-
-#if defined(ULMK_BOARD_SRC_BASE)
-#define UL_IRQ_SRPN_A	10u
-#define UL_IRQ_SRPN_B	11u
-#define UL_IRQ_SRC_A	(ULMK_BOARD_SRC_BASE + 0xC2u * 4u)
-#define UL_IRQ_SRC_B	(ULMK_BOARD_SRC_BASE + 0xC3u * 4u)
-#define UL_IRQ_MAP_BASE	ULMK_BOARD_SRC_BASE
-#define UL_IRQ_MAP_SIZE	1024u
-#elif defined(ULMK_BOARD_CLINT_BASE) && (ULMK_BOARD_CLINT_BASE != 0u)
-#define UL_IRQ_SRPN_A	10u
-#define UL_IRQ_SRPN_B	11u
-#define UL_IRQ_SRC_A	ULMK_BOARD_CLINT_BASE
-#define UL_IRQ_SRC_B	ULMK_BOARD_CLINT_BASE
-#define UL_IRQ_MAP_BASE	ULMK_BOARD_CLINT_BASE
-#define UL_IRQ_MAP_SIZE	0x1000u
+#if defined(ULMK_BOARD_CLINT_BASE) && (ULMK_BOARD_CLINT_BASE != 0u)
 #define IRQ_STRESS_CLINT 1
-#elif defined(__ARM_ARCH)
+#endif
 #ifndef UL_IRQ_NVIC_LINE_A
 #define UL_IRQ_NVIC_LINE_A	10u
 #endif
 #ifndef UL_IRQ_NVIC_LINE_B
 #define UL_IRQ_NVIC_LINE_B	11u
 #endif
-#define ARM_NVIC_STIR		0xE000EF00u
 #define UL_IRQ_SRPN_A		10u
 #define UL_IRQ_SRPN_B		11u
-#define UL_IRQ_SRC_A		UL_NVIC_SRC(UL_IRQ_NVIC_LINE_A)
-#define UL_IRQ_SRC_B		UL_NVIC_SRC(UL_IRQ_NVIC_LINE_B)
-#else
-#error "irq_stress: unsupported board"
-#endif
+#define UL_IRQ_SRC_A		SDK_IRQ_SRC(0u, UL_IRQ_NVIC_LINE_A)
+#define UL_IRQ_SRC_B		SDK_IRQ_SRC(1u, UL_IRQ_NVIC_LINE_B)
 
 static int g_pass;
 static int g_fail;
@@ -71,41 +51,6 @@ static void check(const char *name, int ok)
 }
 
 #define CHECK(name, cond) check((name), (cond) ? 1 : 0)
-
-static void irq_trigger_a(void)
-{
-#if defined(ULMK_BOARD_SRC_BASE)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_A |= SRC_SETR_BIT;
-#elif defined(IRQ_STRESS_CLINT)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_A = 1u;
-#elif defined(__ARM_ARCH)
-	*(volatile uint32_t *)(uintptr_t)ARM_NVIC_STIR = UL_IRQ_NVIC_LINE_A;
-#endif
-}
-
-static void irq_trigger_b(void)
-{
-#if defined(ULMK_BOARD_SRC_BASE)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_B |= SRC_SETR_BIT;
-#elif defined(IRQ_STRESS_CLINT)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_B = 1u;
-#elif defined(__ARM_ARCH)
-	*(volatile uint32_t *)(uintptr_t)ARM_NVIC_STIR = UL_IRQ_NVIC_LINE_B;
-#endif
-}
-
-static int map_self(void)
-{
-#if defined(UL_IRQ_MAP_BASE)
-	void *p;
-
-	p = ulmk_mem_map((void *)(uintptr_t)UL_IRQ_MAP_BASE, UL_IRQ_MAP_SIZE,
-			 ULMK_PERM_READ | ULMK_PERM_WRITE, ULMK_MMAP_PERIPH);
-	return sdk_map_ok(p) ? 0 : -1;
-#else
-	return 0;
-#endif
-}
 
 static int bind_enable(uint8_t srpn, ulmk_notif_t n, uintptr_t src)
 {
@@ -160,7 +105,7 @@ static void fire_n(uint32_t n)
 	for (i = 0u; i < n; i++) {
 		bits = 0u;
 		(void)ulmk_notif_wait(g_sync, BIT_RDY, &bits);
-		irq_trigger_a();
+		sdk_irq_trigger(UL_IRQ_SRC_A);
 	}
 	bits = 0u;
 	(void)ulmk_notif_wait(g_sync, BIT_FIN, &bits);
@@ -173,10 +118,12 @@ static void run_flood(void)
 
 	g_count = 0;
 	w = sdk_spawn("flood_w", irq_consumer, (void *)(uintptr_t)FLOOD_N,
-		      2u, 2048u, 0u);
+		      2u, 2048u, ULMK_CAP_IRQ);
 	CHECK("flood_spawn", w != ULMK_TID_INVALID);
-	(void)ulmk_cap_grant(w, ULMK_CAP_IRQ);
-	(void)ulmk_cap_grant(w, ULMK_CAP_MAP_PERIPH);
+	if (w == ULMK_TID_INVALID) {
+		sdk_puts("irq_stress: FAIL spawn\n");
+		ulmk_thread_exit();
+	}
 	fire_n(FLOOD_N);
 	CHECK("flood_count", g_count == FLOOD_N);
 }
@@ -186,14 +133,14 @@ static void run_ooo_ack(void)
 	uint32_t bits = 0u;
 	int      rc;
 
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	rc = ulmk_notif_wait(g_irq, IRQ_MASK, &bits);
 	CHECK("ooo_wait", rc == ULMK_OK && (bits & IRQ_MASK));
 	CHECK("ooo_ack1", ulmk_irq_ack(UL_IRQ_SRPN_A) == ULMK_OK);
 	CHECK("ooo_ack2", ulmk_irq_ack(UL_IRQ_SRPN_A) == ULMK_OK);
 
 	bits = 0u;
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	rc = ulmk_notif_wait(g_irq, IRQ_MASK, &bits);
 	CHECK("ooo_again", rc == ULMK_OK && (bits & IRQ_MASK));
 	CHECK("ooo_ack3", ulmk_irq_ack(UL_IRQ_SRPN_A) == ULMK_OK);
@@ -207,13 +154,13 @@ static void run_rebind(void)
 
 #if defined(IRQ_STRESS_CLINT)
 	CHECK("rebind_dis", ulmk_irq_disable(UL_IRQ_SRPN_A) == ULMK_OK);
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	for (i = 0; i < 8; i++)
 		ulmk_thread_yield();
 	CHECK("rebind_masked", !ulmk_notif_poll(g_irq, IRQ_MASK));
 	CHECK("rebind_en_a", ulmk_irq_enable(UL_IRQ_SRPN_A) == ULMK_OK);
 	bits = 0u;
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	CHECK("rebind_a_again",
 	      ulmk_notif_wait(g_irq, IRQ_MASK, &bits) == ULMK_OK &&
 	      (bits & IRQ_MASK));
@@ -223,7 +170,7 @@ static void run_rebind(void)
 #endif
 
 	CHECK("rebind_dis", ulmk_irq_disable(UL_IRQ_SRPN_A) == ULMK_OK);
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	for (i = 0; i < 8; i++)
 		ulmk_thread_yield();
 	CHECK("rebind_masked", !ulmk_notif_poll(g_irq, IRQ_MASK));
@@ -235,7 +182,7 @@ static void run_rebind(void)
 
 	for (i = 0; i < REBIND_N; i++) {
 		bits = 0u;
-		irq_trigger_b();
+		sdk_irq_trigger(UL_IRQ_SRC_B);
 		if (ulmk_notif_wait(g_irq2, IRQ_MASK, &bits) != ULMK_OK ||
 		    !(bits & IRQ_MASK)) {
 			CHECK("rebind_deliv", 0);
@@ -249,7 +196,7 @@ static void run_rebind(void)
 
 	CHECK("rebind_en_a", ulmk_irq_enable(UL_IRQ_SRPN_A) == ULMK_OK);
 	bits = 0u;
-	irq_trigger_a();
+	sdk_irq_trigger(UL_IRQ_SRC_A);
 	CHECK("rebind_a_again",
 	      ulmk_notif_wait(g_irq, IRQ_MASK, &bits) == ULMK_OK &&
 	      (bits & IRQ_MASK));
@@ -262,10 +209,12 @@ static void run_preempt(void)
 
 	g_count = 0;
 	w = sdk_spawn("pre_w", irq_consumer, (void *)(uintptr_t)PREEMPT_N,
-		      2u, 2048u, 0u);
+		      2u, 2048u, ULMK_CAP_IRQ);
 	CHECK("preempt_spawn", w != ULMK_TID_INVALID);
-	(void)ulmk_cap_grant(w, ULMK_CAP_IRQ);
-	(void)ulmk_cap_grant(w, ULMK_CAP_MAP_PERIPH);
+	if (w == ULMK_TID_INVALID) {
+		sdk_puts("irq_stress: FAIL spawn\n");
+		ulmk_thread_exit();
+	}
 	fire_n(PREEMPT_N);
 	CHECK("preempt_count", g_count == PREEMPT_N);
 }
@@ -304,7 +253,11 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	g_fail  = 0;
 	g_bound = 0;
 
-	CHECK("map", map_self() == 0);
+	CHECK("map", sdk_irq_map_trigger());
+	if (g_fail) {
+		sdk_puts("irq_stress: FAIL trigger map\n");
+		ulmk_thread_exit();
+	}
 	g_irq  = ulmk_notif_create();
 	g_irq2 = ulmk_notif_create();
 	g_sync = ulmk_notif_create();

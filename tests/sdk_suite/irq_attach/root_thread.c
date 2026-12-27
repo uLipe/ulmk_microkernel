@@ -6,35 +6,19 @@
  * syscall EPERM inside callback, detach, and optional isolation fault.
  */
 #include "sdk_test_util.h"
-#include <board_config.h>
+#include "sdk_irq_trigger.h"
 
 #define UL_IRQ_SRPN		11u
 #define IRQ_BIT			(1u << 0)
 #define BIT_RDY			(1u << 1)
 #define BIT_GO			(1u << 2)
-#define SRC_SETR_BIT		(1u << 26)
 #define SRC_CLRR_BIT		(1u << 25)
 
-#define UL_NVIC_SRC(irq)	(0x8000u | ((uint32_t)(irq) & 0x7FFFu))
-
-#if defined(ULMK_BOARD_SRC_BASE)
-#define UL_IRQ_SRC_REG		(ULMK_BOARD_SRC_BASE + 0xC3u * 4u)
-#define UL_IRQ_MAP_BASE		ULMK_BOARD_SRC_BASE
-#define UL_IRQ_MAP_SIZE		1024u
-#elif defined(ULMK_BOARD_CLINT_BASE) && (ULMK_BOARD_CLINT_BASE != 0u)
-#define UL_IRQ_SRC_REG		ULMK_BOARD_CLINT_BASE
-#define UL_IRQ_MAP_BASE		ULMK_BOARD_CLINT_BASE
-#define UL_IRQ_MAP_SIZE		0x1000u
-#elif defined(__ARM_ARCH)
 #ifndef UL_IRQ_NVIC_LINE
 #define UL_IRQ_NVIC_LINE	4u
 #endif
-#define ARM_NVIC_STIR		0xE000EF00u
 #define ARM_NVIC_ICPR0		0xE000E280u
-#define UL_IRQ_SRC_REG		UL_NVIC_SRC(UL_IRQ_NVIC_LINE)
-#else
-#error "irq_attach: unsupported board"
-#endif
+#define UL_IRQ_SRC_REG		SDK_IRQ_SRC(1u, UL_IRQ_NVIC_LINE)
 
 static volatile ulmk_notif_t g_sync = ULMK_NOTIF_INVALID;
 static volatile int g_cb_hits;
@@ -53,17 +37,6 @@ static void irq_hw_ack(void)
 #elif defined(__ARM_ARCH)
 	*(volatile uint32_t *)(uintptr_t)ARM_NVIC_ICPR0 =
 		(1u << (UL_IRQ_NVIC_LINE & 31u));
-#endif
-}
-
-static void irq_sw_trigger(void)
-{
-#if defined(ULMK_BOARD_SRC_BASE)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_REG |= SRC_SETR_BIT;
-#elif defined(ULMK_BOARD_CLINT_BASE) && (ULMK_BOARD_CLINT_BASE != 0u)
-	*(volatile uint32_t *)(uintptr_t)UL_IRQ_SRC_REG = 1u;
-#elif defined(__ARM_ARCH)
-	*(volatile uint32_t *)(uintptr_t)ARM_NVIC_STIR = UL_IRQ_NVIC_LINE;
 #endif
 }
 
@@ -105,17 +78,12 @@ static void attach_server(void *arg)
 
 	(void)arg;
 
-#if defined(UL_IRQ_MAP_BASE)
-	if (!sdk_map_ok(ulmk_mem_map((void *)(uintptr_t)UL_IRQ_MAP_BASE,
-				     UL_IRQ_MAP_SIZE,
-				     ULMK_PERM_READ | ULMK_PERM_WRITE,
-				     ULMK_MMAP_PERIPH))) {
-		sdk_puts("irq_attach: map FAIL\n");
+	if (!sdk_irq_map_trigger()) {
+		sdk_puts("irq_attach: FAIL trigger map\n");
 		g_overall = 0;
 		ulmk_notif_signal(g_sync, BIT_RDY);
 		ulmk_thread_exit();
 	}
-#endif
 
 	/* ── true path: kernel ack + notif ── */
 	g_mode = 0;
@@ -140,7 +108,7 @@ static void attach_server(void *arg)
 	ulmk_notif_signal(g_sync, BIT_RDY);
 	bits = 0u;
 	ulmk_notif_wait(g_sync, BIT_GO, &bits);
-	irq_sw_trigger();
+	sdk_irq_trigger(UL_IRQ_SRC_REG);
 
 	bits = 0u;
 	ret = ulmk_notif_wait(n, IRQ_BIT, &bits);
@@ -175,7 +143,7 @@ static void attach_server(void *arg)
 	ulmk_notif_signal(g_sync, BIT_RDY);
 	bits = 0u;
 	ulmk_notif_wait(g_sync, BIT_GO, &bits);
-	irq_sw_trigger();
+	sdk_irq_trigger(UL_IRQ_SRC_REG);
 
 	/* Give ISR time; poll must stay clear. */
 	{
@@ -216,7 +184,7 @@ static void attach_server(void *arg)
 	ulmk_notif_signal(g_sync, BIT_RDY);
 	bits = 0u;
 	ulmk_notif_wait(g_sync, BIT_GO, &bits);
-	irq_sw_trigger();
+	sdk_irq_trigger(UL_IRQ_SRC_REG);
 	{
 		int i;
 
@@ -254,15 +222,6 @@ static void trigger(void *arg)
 
 	(void)arg;
 
-#if defined(UL_IRQ_MAP_BASE)
-	if (!sdk_map_ok(ulmk_mem_map((void *)(uintptr_t)UL_IRQ_MAP_BASE,
-				     UL_IRQ_MAP_SIZE,
-				     ULMK_PERM_READ | ULMK_PERM_WRITE,
-				     ULMK_MMAP_PERIPH))) {
-		ulmk_thread_exit();
-	}
-#endif
-
 	for (i = 0; i < 3; i++) {
 		bits = 0u;
 		ulmk_notif_wait(g_sync, BIT_RDY, &bits);
@@ -279,12 +238,11 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	sdk_puts("irq_attach: start\n");
 
 	g_sync = ulmk_notif_create();
-	tid = sdk_spawn("att_srv", attach_server, NULL, 2u, 2048u, 0u);
-	ulmk_cap_grant(tid, ULMK_CAP_IRQ);
-	ulmk_cap_grant(tid, ULMK_CAP_MAP_PERIPH);
-
-	tid = sdk_spawn("trigger", trigger, NULL, 8u, 2048u, 0u);
-	ulmk_cap_grant(tid, ULMK_CAP_MAP_PERIPH);
-	(void)tid;
+	tid = sdk_spawn_trigger("att_srv", attach_server, 2u, ULMK_CAP_IRQ);
+	if (tid == ULMK_TID_INVALID ||
+	    sdk_spawn("trigger", trigger, NULL, 8u, 2048u,
+		      ULMK_CAP_NONE) == ULMK_TID_INVALID) {
+		sdk_puts("irq_attach: FAIL spawn\n");
+	}
 	ulmk_thread_exit();
 }
