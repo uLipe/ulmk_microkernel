@@ -2,9 +2,8 @@
 /*
  * smp4_smoke — one DRIVER worker pinned per hart (0..3); expect all seen.
  *
- * Spawn+wait per CPU (same pattern as smp_smoke) so each hart is proven
- * before the next remote create. Concurrent multi-hart first-schedule is
- * covered by smp4_stress.
+ * Root has priority 0: yielding cannot run its priority-2 worker on CPU0.
+ * Block on the notification before moving on to the next hart.
  */
 #include <stdint.h>
 #include <ulmk/microkernel.h>
@@ -31,7 +30,6 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	ulmk_thread_attr_t attr = {0};
 	uint32_t bits = 0;
 	uint32_t cpu;
-	uint32_t i;
 
 	board_services_init(info);
 	board_console_puts("smp4_smoke: begin\n");
@@ -65,12 +63,8 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 				;
 		}
 
-		for (i = 0u; i < 100000u && g_seen == 0xffffffffu; i++)
-			ulmk_thread_yield();
-
-		ulmk_notif_wait(g_done, 1u, &bits);
-
-		if (g_seen != cpu) {
+		if (ulmk_notif_wait(g_done, 1u, &bits) != ULMK_OK ||
+		    bits != 1u || g_seen != cpu) {
 			board_console_puts("smp4_smoke: FAIL cpu\n");
 			for (;;)
 				;

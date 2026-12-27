@@ -41,7 +41,6 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	ulmk_thread_attr_t attr = {0};
 	uint32_t bits = 0;
 	uint32_t cpu;
-	uint32_t i;
 
 	board_services_init(info);
 	board_console_puts("smp4_stress: begin\n");
@@ -77,13 +76,9 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 				;
 		}
 
-		for (i = 0u; i < 100000u && g_seen == 0xffffffffu && g_bad == 0u;
-		     i++)
-			ulmk_thread_yield();
-
-		ulmk_notif_wait(g_done, 1u, &bits);
-
-		if (g_bad != 0u || g_seen != cpu) {
+		/* CPU0 needs the higher-priority root blocked, not yielding. */
+		if (ulmk_notif_wait(g_done, 1u, &bits) != ULMK_OK ||
+		    bits != 1u || g_bad != 0u || g_seen != cpu) {
 			board_console_puts("smp4_stress: FAIL\n");
 			for (;;)
 				;
