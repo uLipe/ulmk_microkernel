@@ -111,10 +111,8 @@ static void test_static_map(void)
 	      "satp = Sv32 | root PPN");
 	CHECK(g_pmp_open, "PMP catch-all programmed");
 
-	pte = walk(0u, 0x10000000u);
-	CHECK(FLAGS(pte) == LEAF_RW && identity(pte, 0x10000000u),
-	      "PERIPH megapage RW, identity");
-	CHECK(walk(0u, 0x1FFFF000u) != 0u, "PERIPH last megapage mapped");
+	CHECK(walk(0u, 0x10000000u) == 0u, "no static UART mapping");
+	CHECK(walk(0u, 0x1FFFF000u) == 0u, "no static peripheral aperture");
 	CHECK(walk(0u, 0x20000000u) == 0u, "nothing above PERIPH");
 
 	pte = walk(0u, 0x80001000u);
@@ -162,22 +160,29 @@ static void test_switch_pinned(void)
 	CHECK(FLAGS(walk(0u, 0x80021000u)) == LEAF_RW, "stack A page 1");
 	CHECK(walk(0u, 0x80022000u) == 0u, "past stack A unmapped");
 
-	w = page(0x80040000u, RW);
-	CHECK(ulmk_arch_mpu_load(&w), "thread A loads a heap page");
+	n = g_sfence_all;
+	w = page(0x10000000u, RW);
+	CHECK(ulmk_arch_mpu_load(&w), "thread A loads its UART page");
+	CHECK(g_sfence_all == n + 1u, "new non-leaf PTE needs a full fence");
+	CHECK(FLAGS(walk(0u, w.base)) == LEAF_RW && walk(0u, w.base + PAGE_SIZE) == 0u,
+	      "one non-executable MMIO page, no neighbours");
 
 	n = g_sfence_all;
 	ulmk_arch_mpu_switch(&stk_a, 1u, ULMK_ARCH_PRS_USER);
 	CHECK(g_sfence_all == n, "same pinned list: no rebuild");
-	CHECK(walk(0u, 0x80040000u) != 0u, "same thread keeps its pages");
+	CHECK(walk(0u, w.base) != 0u, "same thread keeps its pages");
 
 	ulmk_arch_mpu_switch(NULL, 0u, ULMK_ARCH_PRS_KERNEL);
-	CHECK(walk(0u, 0x80020000u) != 0u, "kernel thread leaves entries");
+	CHECK(walk(0u, 0x80020000u) != 0u, "kernel thread leaves pinned stack");
+	CHECK(walk(0u, w.base) == 0u && g_sfence_all == n + 1u, "kernel drops MMIO");
 	ulmk_arch_mpu_switch(&stk_a, 1u, ULMK_ARCH_PRS_USER);
-	CHECK(g_sfence_all == n + 1u, "after a kernel thread: rebuilt");
-	CHECK(walk(0u, 0x80040000u) == 0u, "rebuild drops dynamic pages");
+	CHECK(g_sfence_all == n + 2u, "after a kernel thread: rebuilt");
+	CHECK(walk(0u, w.base) == 0u, "rebuild drops dynamic pages");
 	CHECK(walk(0u, 0x80020000u) != 0u, "rebuild keeps the stack");
 
+	CHECK(ulmk_arch_mpu_load(&w), "thread A reloads its UART");
 	ulmk_arch_mpu_switch(&stk_b, 1u, ULMK_ARCH_PRS_USER);
+	CHECK(walk(0u, w.base) == 0u, "thread B has no UART mapping");
 	CHECK(walk(0u, 0x80020000u) == 0u, "stack A gone on switch to B");
 	CHECK(walk(0u, 0x80021000u) == 0u, "stack A page 1 gone");
 	CHECK(FLAGS(walk(0u, 0x80030000u)) == LEAF_RW, "stack B mapped");
@@ -209,15 +214,15 @@ static void test_load(void)
 	CHECK(!ulmk_arch_mpu_load(&w), "live page faulting again = violation");
 
 	w = page(0x80060000u, ULMK_PERM_WRITE);
-	CHECK(ulmk_arch_mpu_load(&w), "W-only area loads");
-	CHECK(FLAGS(walk(0u, 0x80060000u)) == LEAF_RW, "W-only encoded as RW");
+	CHECK(!ulmk_arch_mpu_load(&w), "W-only must not be upgraded to RW");
+	CHECK(walk(0u, w.base) == 0u, "rejected page stays absent");
 
 	w = page(0x80001000u, RW);
 	CHECK(!ulmk_arch_mpu_load(&w), "write to user text = violation");
 	w = page(0x80020000u, RW);
 	CHECK(!ulmk_arch_mpu_load(&w), "pinned stack page = violation");
-	w = page(0x10000000u, ULMK_PERM_EXEC);
-	CHECK(!ulmk_arch_mpu_load(&w), "exec in PERIPH megapage = violation");
+	w = page(0x10000000u, ULMK_PERM_READ | ULMK_PERM_EXEC);
+	CHECK(!ulmk_arch_mpu_load(&w), "executable MMIO rejected");
 
 	w = page(0x80070000u, 0u);
 	CHECK(!ulmk_arch_mpu_load(&w), "no perms rejected");

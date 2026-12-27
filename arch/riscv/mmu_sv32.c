@@ -9,7 +9,7 @@
  * without a slot limit.
  *
  * Each hart owns a root table, loaded into satp once, and a few level-2
- * tables.  The static user map (user text RX, user RAM RW, PERIPH RW) is
+ * tables.  The static user map (user text RX, user RAM RW/NX) is
  * built at init and never changes; the pinned stack is mapped on a switch;
  * every other page a thread maps is loaded on its first fault, kept in a
  * ring and dropped on flush.
@@ -125,8 +125,6 @@ extern uint8_t _ulmk_user_text_start[];
 extern uint8_t _ulmk_user_text_end[];
 extern uint8_t _ulmk_user_ram_start[];
 extern uint8_t _ulmk_user_pool_start[];
-extern uintptr_t _ulmk_mem_periph_base[];
-extern uintptr_t _ulmk_mem_periph_end[];
 
 struct sv32_range {
 	uintptr_t lo;
@@ -262,8 +260,9 @@ static void static_map(uint32_t cpu, uintptr_t lo, uintptr_t hi,
 	uint32_t *pte;
 	uint32_t pp = perms_to_pte(perms);
 
-	lo = (lo + PAGE_SIZE - 1u) & ~(uintptr_t)(PAGE_SIZE - 1u);
-	hi &= ~(uintptr_t)(PAGE_SIZE - 1u);
+	if ((lo | hi) & (PAGE_SIZE - 1u)) {
+		sv32_hw_panic("sv32: unaligned static user range\n");
+	}
 
 	while (lo < hi) {
 		if (!(lo & (MEGA_SIZE - 1u)) && hi - lo >= MEGA_SIZE &&
@@ -293,15 +292,13 @@ static void static_user(uint32_t cpu)
 	static_map(cpu, (uintptr_t)_ulmk_user_ram_start,
 		   (uintptr_t)_ulmk_user_pool_start,
 		   ULMK_PERM_READ | ULMK_PERM_WRITE);
-	static_map(cpu, (uintptr_t)_ulmk_mem_periph_base,
-		   (uintptr_t)_ulmk_mem_periph_end,
-		   ULMK_PERM_READ | ULMK_PERM_WRITE);
 }
 
 static bool covered_by_uram(const ulmk_arch_region_t *r)
 {
 	return r->base >= (uintptr_t)_ulmk_user_ram_start &&
-	       r->base + r->size <= (uintptr_t)_ulmk_user_pool_start;
+	       r->base < (uintptr_t)_ulmk_user_pool_start &&
+	       r->size <= (uintptr_t)_ulmk_user_pool_start - r->base;
 }
 
 static void dyn_drop(uint32_t cpu)
@@ -352,20 +349,21 @@ static void pin_map(uint32_t cpu, uint32_t n, const ulmk_arch_region_t *r)
 {
 	struct sv32_cpu *c = &g_sv32_cpu[cpu];
 	uint32_t *pte;
-	uintptr_t va;
-	uintptr_t hi;
-	uint32_t pp = perms_to_pte(r->perms);
+	uintptr_t va = r->base;
+	uintptr_t hi = r->base + r->size;
 	int l2;
 
-	va = r->base & ~(uintptr_t)(PAGE_SIZE - 1u);
-	hi = (r->base + r->size + PAGE_SIZE - 1u) &
-	     ~(uintptr_t)(PAGE_SIZE - 1u);
+	if (r->type != ULMK_REGION_STACK || hi <= va ||
+	    ((va | hi) & (PAGE_SIZE - 1u))) {
+		sv32_hw_panic("sv32: invalid pinned stack\n");
+	}
 	c->pin[n].lo = va;
 	for (; va < hi; va += PAGE_SIZE) {
 		pte = pte_slot(cpu, va, true, &l2);
-		if (!pte)
-			break;
-		*pte = pte_leaf(va, pp);
+		if (!pte || (*pte & PTE_V)) {
+			sv32_hw_panic("sv32: cannot pin stack\n");
+		}
+		*pte = pte_leaf(va, PTE_R | PTE_W);
 		if ((uint32_t)l2 >= c->l2_static)
 			c->l2_pin |= 1u << l2;
 	}
@@ -448,8 +446,10 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 	uint32_t cpu = sv32_cpu_idx();
 	struct sv32_cpu *c = &g_sv32_cpu[cpu];
 
-	/* M-mode is untranslated: see the PMP backend for the reasoning. */
 	if (prs == ULMK_ARCH_PRS_KERNEL) {
+		if (c->dyn_n) {
+			ulmk_arch_mpu_flush();
+		}
 		c->pinned = NULL;
 		return;
 	}
@@ -470,12 +470,14 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 {
 	uint32_t cpu = sv32_cpu_idx();
 	uint32_t *pte;
-	uint32_t pp = perms_to_pte(win->perms);
+	uint32_t root = g_sv32_root[cpu][VPN1(win->base)];
 
-	if (!pp || win->size != PAGE_SIZE || (win->base & (PAGE_SIZE - 1u)))
+	if (!(win->perms & ULMK_PERM_READ) || (win->perms & ULMK_PERM_EXEC) ||
+	    win->size != PAGE_SIZE || (win->base & (PAGE_SIZE - 1u))) {
 		return false;
+	}
 	/* Static megapage: the access is outside what it grants. */
-	if (g_sv32_root[cpu][VPN1(win->base)] & PTE_LEAF)
+	if (root & PTE_LEAF)
 		return false;
 
 	pte = pte_slot(cpu, win->base, true, NULL);
@@ -491,9 +493,14 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 	if (*pte & PTE_V)
 		return false;
 
-	*pte = pte_leaf(win->base, pp);
+	*pte = pte_leaf(win->base, perms_to_pte(win->perms));
 	dyn_push(cpu, win->base);
-	sv32_hw_sfence(win->base);
+	/* A new non-leaf PTE requires a fence covering every VA. */
+	if (root & PTE_V) {
+		sv32_hw_sfence(win->base);
+	} else {
+		sv32_hw_sfence_all();
+	}
 	return true;
 }
 
