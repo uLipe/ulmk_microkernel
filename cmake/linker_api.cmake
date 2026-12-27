@@ -88,6 +88,9 @@ function(_ulmk_finalize_build kernel_target chip_dir)
         list(APPEND domain_args "--domain" "${dname}:${dregion}")
     endforeach()
 
+    file(GLOB linker_fragments CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/linker/kernel/*.ld.in"
+        "${ULMK_ARCH_LINKER_DIR}/*.ld.in")
     add_custom_command(
         OUTPUT  "${generated_ld}"
         COMMAND "${Python3_EXECUTABLE}"
@@ -105,8 +108,7 @@ function(_ulmk_finalize_build kernel_target chip_dir)
         DEPENDS
             "${chip_dir}/memory.ld"
             "${CMAKE_SOURCE_DIR}/cmake/generate_ld.py"
-            "${CMAKE_SOURCE_DIR}/linker/kernel/user_ram_start.ld.in"
-            "${CMAKE_SOURCE_DIR}/linker/kernel/user_runtime.ld.in"
+            ${linker_fragments}
             ${ULMK_RESOURCE_LD}
         VERBATIM
         COMMENT "Generating linker script ${generated_ld}"
