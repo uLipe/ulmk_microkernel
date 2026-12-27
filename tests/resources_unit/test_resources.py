@@ -104,6 +104,16 @@ class ResourceTest(unittest.TestCase):
                     }};
                 """)
 
+    def test_heap_needs_exclusive_ram(self):
+        for base, props in (("6000", ""), ("40001000", 'ulmk,id = <1>; ulmk,kind = "mmio";'),
+                            ("2000", 'ulmk,id = <1>; ulmk,kind = "ram";')):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, "USER_HEAP"):
+                self.compile(f"""
+                    heap@{base} {{
+                        reg = <0x{base} 0x100>; ulmk,name = "USER_HEAP"; {props}
+                    }};
+                """)
+
     def test_board_probe(self):
         header = self.compile("""
             memory@c0000000 {

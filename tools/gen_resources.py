@@ -127,6 +127,10 @@ def catalog(tree):
             if bank.overlaps(other):
                 raise ValueError(f"{bank.name} overlaps {other.name}")
     reserved.extend(bank for bank in banks if bank.name.startswith("KERNEL_"))
+    heap = items.get("USER_HEAP")
+    if heap and (heap.index < 0 or heap.kind == "mmio" or not heap.base
+                 or heap.overlaps(items["SHARED_RAM"])):
+        raise ValueError("USER_HEAP needs a dedicated, exported RAM bank")
     exports = {}
     for item in items.values():
         if item.index < 0:

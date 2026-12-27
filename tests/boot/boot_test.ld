@@ -11,7 +11,8 @@ ENTRY(_start)
 
 MEMORY {
     PFLASH  (rx)  : ORIGIN = 0x80000000, LENGTH = 2M
-    SRAM    (rwx) : ORIGIN = 0x70000000, LENGTH = 240K
+    /* The last 64 KiB are USER_HEAP, cleared by the common boot path. */
+    SRAM    (rwx) : ORIGIN = 0x70000000, LENGTH = 176K
 }
 
 _ulmk_kernel_stack_size = 4096;
@@ -49,7 +50,6 @@ SECTIONS {
     .kernel_data : {
         _ulmk_kernel_data_start = .;
         *libtest_kernel.a:(.data .data.* .sdata .sdata.*)
-        *libtest_kernel.a:(*)
         . = ALIGN(4);
         _ulmk_kernel_data_end = .;
     } > SRAM AT > PFLASH

@@ -21,6 +21,13 @@
 		ulmk,kind = "ram";
 		reg = <0x20100000 0x40000>;
 	};
+	memory@20140000 {
+		device_type = "memory";
+		ulmk,name = "USER_HEAP";
+		ulmk,id = <3>;
+		ulmk,kind = "ram";
+		reg = <0x20140000 0x20000>;
+	};
 	soc@40000000 {
 		ulmk,name = "PERIPH";
 		reg = <0x40000000 0x10000000>;

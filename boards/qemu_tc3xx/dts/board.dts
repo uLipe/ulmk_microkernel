@@ -12,7 +12,15 @@
 	};
 	dspr@70000000 {
 		ulmk,name = "KERNEL_RAM";
-		reg = <0x70000000 0x3c000>;
+		reg = <0x70000000 0x2c000>;
+	};
+	/* The four-DPR emulator needs a contiguous static user window. */
+	memory@7002c000 {
+		device_type = "memory";
+		ulmk,name = "USER_HEAP";
+		ulmk,id = <5>;
+		ulmk,kind = "tcm";
+		reg = <0x7002c000 0x10000>;
 	};
 	memory@90040000 {
 		device_type = "memory";
