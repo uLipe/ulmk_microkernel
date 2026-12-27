@@ -17,6 +17,7 @@
 #include <kernel/include/ulmk_irq_internal.h>
 #include <kernel/include/ulmk_mem_internal.h>
 #include <kernel/include/ulmk_percpu.h>
+#include <kernel/include/ulmk_ipc_owner.h>
 #include <kernel/include/ulmk_printk.h>
 #include <kernel/include/ulmk_syscall_wcet_internal.h>
 #include <kernel/include/ulmk_timer.h>
@@ -48,7 +49,6 @@ void ulmk_kern_ipi_resched(void)
 void ulmk_kern_ipi_from_isr(void)
 {
 	ulmk_xcall_service();
-	ulmk_sched_request_resched();
 	/*
 	 * Early IPI before sched_start publishes current: arm needs_resched
 	 * only.  sched_start must not clear it on SMP (see sched.c).
@@ -62,6 +62,11 @@ void ulmk_kern_ipi_from_isr(void)
 
 void ulmk_kern_timer_pulse(void)
 {
+#if ULMK_CONFIG_ENABLE_SMP
+	if (ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+		return;
+	}
+#endif
 	ulmk_timer_tick();
 }
 

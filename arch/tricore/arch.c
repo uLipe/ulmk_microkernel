@@ -1416,9 +1416,8 @@ void ulmk_arch_init(ulmk_boot_info_t *info)
  * Kernel tick — one STM CMP0 per core (TC27x: STM0/1/2).
  *
  * Sharing STM0 CMP0+CMP1 across CPU0/CPU1 raced and was unreliable on TC275.
- * Each core owns its STM module and SRC_STMx_SR0 instead.  Timing wheels are
- * per-CPU again (ulmk_arch_timer_wheel_cpu → cpu_id).  Remote enqueue still
- * uses GPSR IPI for prompt wake; the local tick is the scheduling heartbeat.
+ * Each core owns its STM module and SRC_STMx_SR0 instead. Only CPU0 advances
+ * timeouts. Remote enqueue uses GPSR IPI; local ticks enter exit dispatch.
  * ========================================================================= */
 
 #ifndef ULMK_BOARD_STM0_BASE

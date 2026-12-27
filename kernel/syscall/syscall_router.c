@@ -20,6 +20,8 @@
 #include <kernel/include/ulmk_sched.h>
 #include <kernel/include/ulmk_thread_internal.h>
 #include <kernel/include/ulmk_irq_internal.h>
+#include <kernel/include/ulmk_ipc_owner.h>
+#include <kernel/include/ulmk_percpu.h>
 #include <kernel/include/ulmk_syscall_wcet_internal.h>
 #include <ulmk_arch.h>
 
@@ -44,6 +46,42 @@ static inline ulmk_privilege_t _caller_priv(void)
 			return (uint32_t)(int32_t)ULMK_EPERM; \
 	} while (0)
 
+#if ULMK_CONFIG_ENABLE_SMP
+struct ipc_request {
+	ulmk_thread_t *caller;
+	uint32_t nr;
+	uint32_t args[4];
+};
+
+ulmk_thread_t *ulmk_ipc_caller(void)
+{
+	struct ulmk_percpu *pc = &g_ulmk_percpu[ULMK_IPC_CPU];
+
+	return pc->ipc_caller ? pc->ipc_caller : pc->current;
+}
+
+static uint32_t ipc_execute(void *arg)
+{
+	struct ipc_request *r = arg;
+	struct ulmk_percpu *pc = &g_ulmk_percpu[ULMK_IPC_CPU];
+	ulmk_thread_t *prev = pc->ipc_caller;
+	uint32_t rc;
+
+	pc->ipc_caller = r->caller;
+	rc = ulmk_syscall_router(r->nr, r->args[0], r->args[1], r->args[2], r->args[3]);
+	pc->ipc_caller = prev;
+	return rc;
+}
+
+uint32_t ulmk_ipc_forward(uint32_t nr, uint32_t a0, uint32_t a1,
+			  uint32_t a2, uint32_t a3)
+{
+	struct ipc_request r = { ulmk_sched_current(), nr, { a0, a1, a2, a3 } };
+
+	return ulmk_xcall(ULMK_IPC_CPU, ipc_execute, &r);
+}
+#endif
+
 uint32_t ulmk_syscall_router(uint32_t nr,
 			   uint32_t a0, uint32_t a1,
 			   uint32_t a2, uint32_t a3)
@@ -55,6 +93,15 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 	if (ulmk_irq_in_attach())
 		return (uint32_t)(int32_t)ULMK_EPERM;
 
+#if ULMK_CONFIG_ENABLE_SMP
+	/* Both arms of recv_or_notif and their timers share a single owner. */
+	if (((nr >= ULMK_SYS_EP_CREATE && nr <= ULMK_SYS_EP_DESTROY) ||
+	     (nr >= ULMK_SYS_NOTIF_CREATE && nr <= ULMK_SYS_NOTIF_WAIT_TIMEOUT) ||
+	     nr == ULMK_SYS_EP_CALL_TIMEOUT || nr == ULMK_SYS_SLEEP ||
+	     nr == ULMK_SYS_SLEEP_CANCEL) && ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+		return ulmk_ipc_forward(nr, a0, a1, a2, a3);
+	}
+#endif
 	switch (nr) {
 
 	/* ── Memory (any privilege) ──────────────────────────────────── */
@@ -115,7 +162,9 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 		return ulmk_kern_sleep(a0);
 
 	case ULMK_SYS_SLEEP_CANCEL:
-		REQUIRE_DRIVER(a0);
+		if (!ulmk_ipc_caller() || ulmk_ipc_caller()->privilege < ULMK_PRIV_DRIVER) {
+			return (uint32_t)ULMK_EPERM;
+		}
 		return ulmk_kern_sleep_cancel(a0);
 
 	case ULMK_SYS_EP_CALL_TIMEOUT:

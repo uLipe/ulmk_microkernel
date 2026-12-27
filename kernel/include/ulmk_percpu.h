@@ -48,10 +48,10 @@ struct ulmk_percpu {
 	 */
 	struct ulmk_area   *area_retired;
 #if ULMK_CONFIG_ENABLE_SMP
-	/* Bitmask of remote CPUs that need a resched IPI (see sched). */
-	uint32_t            ipi_pending;
 	/* Remote CPUs whose running thread lost an area (see mem.c). */
 	uint32_t            mpu_shootdown;
+	/* Borrowed context for a transaction on the IPC owner's CPU. */
+	struct ulmk_thread *ipc_caller;
 #endif
 };
 

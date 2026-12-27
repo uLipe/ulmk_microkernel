@@ -24,11 +24,6 @@ struct cpu_rq {
 };
 
 static struct cpu_rq rq[ULMK_NR_CPUS];
-/*
- * Protects all RQ mutation.  Remote CPUs enqueue under this lock; the owner
- * CPU pick_next/dequeue also take it — required for SMP without migration.
- */
-static ulmk_spinlock_t rq_lock = ULMK_SPINLOCK_INIT;
 
 static uint8_t bitmap_first_set(const struct cpu_rq *q)
 {
@@ -77,7 +72,6 @@ static void bitmap_rt_init(void)
 
 static void bitmap_rt_enqueue(ulmk_thread_t *t)
 {
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&rq_lock);
 	struct cpu_rq *q = rq_of_cpu(t->cpu);
 	uint8_t        p = t->priority;
 
@@ -86,12 +80,10 @@ static void bitmap_rt_enqueue(ulmk_thread_t *t)
 		bitmap_set(q, p);
 	}
 	t->state = UL_THREAD_STATE_READY;
-	ulmk_arch_spin_unlock_irqrestore(&rq_lock, key);
 }
 
 static void bitmap_rt_dequeue(ulmk_thread_t *t)
 {
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&rq_lock);
 	struct cpu_rq *q = rq_of_cpu(t->cpu);
 	uint8_t        p = t->priority;
 
@@ -102,12 +94,10 @@ static void bitmap_rt_dequeue(ulmk_thread_t *t)
 		if (sys_dlist_is_empty(&q->level[p]))
 			bitmap_clear(q, p);
 	}
-	ulmk_arch_spin_unlock_irqrestore(&rq_lock, key);
 }
 
 static ulmk_thread_t *bitmap_rt_pick_next(void)
 {
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&rq_lock);
 	struct cpu_rq *q = rq_of_cpu((uint8_t)ulmk_arch_cpu_id());
 	uint8_t        p;
 	sys_dnode_t   *dn;
@@ -116,7 +106,6 @@ static ulmk_thread_t *bitmap_rt_pick_next(void)
 	p = bitmap_first_set(q);
 	dn = sys_dlist_get(&q->level[p]);
 	if (!dn) {
-		ulmk_arch_spin_unlock_irqrestore(&rq_lock, key);
 		return NULL;
 	}
 
@@ -125,20 +114,17 @@ static ulmk_thread_t *bitmap_rt_pick_next(void)
 
 	t = SYS_DLIST_CONTAINER_OF(dn, ulmk_thread_t, sched_node);
 	sys_dnode_init(&t->sched_node);
-	ulmk_arch_spin_unlock_irqrestore(&rq_lock, key);
 	return t;
 }
 
 static ulmk_thread_t *bitmap_rt_peek_next(void)
 {
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&rq_lock);
 	struct cpu_rq *q = rq_of_cpu((uint8_t)ulmk_arch_cpu_id());
 	uint8_t        p = bitmap_first_set(q);
 	ulmk_thread_t *t;
 
 	t = SYS_DLIST_PEEK_HEAD_CONTAINER_OF(&q->level[p], ulmk_thread_t,
 					     sched_node);
-	ulmk_arch_spin_unlock_irqrestore(&rq_lock, key);
 	return t;
 }
 

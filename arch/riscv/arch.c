@@ -528,7 +528,7 @@ void ulmk_arch_tick_ack(void)
 uint32_t ulmk_arch_timer_wheel_cpu(void)
 {
 #if ULMK_ARCH_HAVE_CLINT
-	/* Per-hart mtimecmp — each CPU advances its own wheel. */
+	/* Per-hart mtimecmp; only CPU0 advances software timeouts. */
 	return ulmk_arch_cpu_id();
 #else
 	/*

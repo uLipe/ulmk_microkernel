@@ -17,6 +17,7 @@
 #include <kernel/include/list.h>
 #include <kernel/include/ulmk_timer.h>
 #include <kernel/include/ulmk_area_internal.h>
+#include <kernel/include/ulmk_xcall.h>
 
 struct ulmk_syscall_wcet_slot;
 
@@ -48,6 +49,7 @@ typedef struct ulmk_thread {
 	uint8_t          saved_prio;      /* priority before inheritance boost */
 	uint8_t          state;
 	uint8_t          blocked_reason;
+	bool             suspend_on_wake;
 	ulmk_privilege_t   privilege;
 #if ULMK_CONFIG_ENABLE_SMP
 	/*
@@ -58,6 +60,10 @@ typedef struct ulmk_thread {
 	void           (*start_entry)(void *arg);
 	void            *start_arg;
 	uint8_t          ctx_ready;
+	bool             killing;
+	uint32_t         generation;
+	struct ulmk_request wake;
+	uint32_t         wake_pending;
 #endif
 	ulmk_tid_t         tid;	/* opaque handle: (uintptr_t)this */
 	ulmk_ep_t          blocked_ep;      /* ep blocked on; for cleanup on kill */

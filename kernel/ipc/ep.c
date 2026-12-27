@@ -30,13 +30,13 @@
 #include <kernel/include/ulmk_ep_internal.h>
 #include <kernel/include/ulmk_notif_internal.h>
 #include <kernel/include/ulmk_sched.h>
+#include <kernel/include/ulmk_ipc_owner.h>
 #include <kernel/include/ulmk_timeout_internal.h>
 #include <kernel/syscall/syscall_router.h>
 #include <ulmk_arch.h>
 
 #ifndef UL_UNIT_TEST
 #include <kernel/include/ulmk_mem_internal.h>
-#include <kernel/include/ulmk_klock.h>
 #else
 #include <ulmk/config.h>
 #endif
@@ -215,28 +215,17 @@ static void ep_call_timeout_cb(struct ulmk_timeout *to)
 {
 	ulmk_thread_t *th =
 		SYS_DLIST_CONTAINER_OF(to, ulmk_thread_t, timeout);
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	if (!th || th->state != UL_THREAD_STATE_BLOCKED ||
-	    th->blocked_reason != UL_BLOCKED_IPC_CALL)
-		goto out;
+	    th->blocked_reason != UL_BLOCKED_IPC_CALL) {
+		return;
+	}
 
 	ulmk_ep_recv_queue_remove(th);
 	th->block_status   = ULMK_ETIMEOUT;
 	th->blocked_reason = UL_BLOCKED_NONE;
 	th->state          = UL_THREAD_STATE_READY;
 	ulmk_sched_enqueue_locked(th);
-
-out:
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-	ulmk_sched_kick_pending();
-#endif
 }
 
 /* =========================================================================
@@ -248,29 +237,17 @@ int ep_call_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg)
 	ulmk_endpoint_t *ep;
 	ulmk_thread_t   *cur;
 	ulmk_thread_t   *srv = NULL;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!msg)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -282,11 +259,6 @@ int ep_call_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg)
 	cur->block_status   = 0;
 
 	if (!sys_dlist_is_empty(&ep->recv_queue)) {
-		/*
-		 * Fast path: server already waiting — deliver now; enqueue the
-		 * server only after dropping the IPC lock so a remote resume
-		 * into ep_reply cannot deadlock (spin with IRQs off on ipc).
-		 */
 		srv = ipc_pop_head(&ep->recv_queue);
 		prepare_server_delivery(srv, cur, msg);
 		srv->state = UL_THREAD_STATE_READY;
@@ -295,16 +267,9 @@ int ep_call_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg)
 	}
 
 	cur->state = UL_THREAD_STATE_BLOCKED;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
-	/* RQ ops outside IPC — IRQs masked at the gateway until trap exit. */
 	ulmk_sched_dequeue(cur);
 	if (srv)
 		ulmk_sched_enqueue(srv);
-#ifndef UL_UNIT_TEST
-	ulmk_sched_kick_pending();
-#endif
 	/*
 	 * Reply (or destroy error) is resolved after trap-exit switch: reply
 	 * writes *ipc_msg_outptr; ulmk_kern_syscall_ret_resolve() picks up
@@ -319,29 +284,17 @@ int ep_call_timeout_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg,
 	ulmk_endpoint_t *ep;
 	ulmk_thread_t *cur;
 	ulmk_thread_t *srv = NULL;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!msg || ulmk_ms_to_ticks(timeout_ms) == 0u)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -360,13 +313,7 @@ int ep_call_timeout_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg,
 	}
 
 	cur->state = UL_THREAD_STATE_BLOCKED;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 	if (ulmk_timeout_arm(cur, timeout_ms, ep_call_timeout_cb) != ULMK_OK) {
-#ifndef UL_UNIT_TEST
-		key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 		/*
 		 * Abort only if still queued as caller.  If the server already
 		 * took the request, leave the rendezvous without a timeout.
@@ -380,23 +327,14 @@ int ep_call_timeout_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg,
 			cur->state          = UL_THREAD_STATE_READY;
 			ulmk_sched_enqueue_locked(cur);
 		}
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		ulmk_sched_dequeue(cur);
 		if (srv)
 			ulmk_sched_enqueue(srv);
-#ifndef UL_UNIT_TEST
-		ulmk_sched_kick_pending();
-#endif
 		return -ULMK_EINVAL;
 	}
 	ulmk_sched_dequeue(cur);
 	if (srv)
 		ulmk_sched_enqueue(srv);
-#ifndef UL_UNIT_TEST
-	ulmk_sched_kick_pending();
-#endif
 	return 0;
 }
 
@@ -404,29 +342,17 @@ int ep_recv_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg, ulmk_tid_t *sender)
 {
 	ulmk_endpoint_t *ep;
 	ulmk_thread_t   *cur;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!msg)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -439,9 +365,6 @@ int ep_recv_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg, ulmk_tid_t *sender)
 
 		if (sender)
 			*sender = caller->tid;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
@@ -453,36 +376,21 @@ int ep_recv_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg, ulmk_tid_t *sender)
 	ipc_enqueue_tail(&ep->recv_queue, cur);
 
 	cur->state = UL_THREAD_STATE_BLOCKED;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 	ulmk_sched_dequeue(cur);
-#ifndef UL_UNIT_TEST
-	ulmk_sched_kick_pending();
-#endif
 	/* Delivery / errors completed at wake + trap-exit resume. */
 	return 0;
 }
 
 int ep_reply_impl(ulmk_tid_t sender_tid, const ulmk_msg_t *reply)
 {
-	ulmk_thread_t *cur    = ulmk_sched_current();
+	ulmk_thread_t *cur    = ulmk_ipc_caller();
 	ulmk_thread_t *caller;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!reply)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	caller = ulmk_thread_by_tid(sender_tid);
 	if (!caller || caller->blocked_reason != UL_BLOCKED_IPC_CALL) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -500,20 +408,8 @@ int ep_reply_impl(ulmk_tid_t sender_tid, const ulmk_msg_t *reply)
 	caller->state          = UL_THREAD_STATE_READY;
 	caller->blocked_reason = UL_BLOCKED_NONE;
 	caller->blocked_ep     = ULMK_EP_INVALID;
-#ifndef UL_UNIT_TEST
-	/*
-	 * Enqueue after dropping IPC — same rule as ep_call waking a server.
-	 * Holding IPC across rq_lock + remote IPI deadlocks with a peer in
-	 * ep_call (IPC then RQ) and inflates cross-CPU reply WCET.
-	 * Disarm after unlock — never nest timer under ipc.
-	 */
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 	ulmk_timeout_disarm(caller);
 	ulmk_sched_enqueue(caller);
-#ifndef UL_UNIT_TEST
-	ulmk_sched_kick_pending();
-#endif
 
 	return 0;
 }
@@ -525,9 +421,6 @@ int ep_reply_recv_impl(ulmk_ep_t ep_id, ulmk_tid_t sender_tid,
 	ulmk_endpoint_t *ep;
 	ulmk_thread_t   *cur;
 	ulmk_thread_t   *caller;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!next)
 		return -ULMK_EINVAL;
@@ -535,22 +428,14 @@ int ep_reply_recv_impl(ulmk_ep_t ep_id, ulmk_tid_t sender_tid,
 	if (sender_tid != ULMK_TID_INVALID)
 		ep_reply_impl(sender_tid, reply);
 
-	/*
-	 * Hot path: next client already waiting — deliver without blocking.
-	 * Must hold g_ulmk_lock_ipc: ep_call enqueues under the same lock;
-	 * an unlocked pop races multi-CPU clients into a corrupted send_queue.
-	 */
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep)
 		return -ULMK_EINVAL;
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	if (!sys_dlist_is_empty(&ep->send_queue)) {
 		caller = ipc_pop_head(&ep->send_queue);
 		*next = *caller_request(caller);
@@ -558,14 +443,8 @@ int ep_reply_recv_impl(ulmk_ep_t ep_id, ulmk_tid_t sender_tid,
 		apply_prio_inherit(cur, caller);
 		if (next_sender)
 			*next_sender = caller->tid;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 
 	return ep_recv_impl(ep_id, next, next_sender);
 }
@@ -586,9 +465,6 @@ int ep_recv_or_notif_impl(ulmk_ep_t ep_id, ulmk_notif_t notif_id,
 	ulmk_notif_obj_t *n;
 	ulmk_thread_t    *cur;
 	uint32_t        matched;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!res)
 		return -ULMK_EINVAL;
@@ -601,22 +477,16 @@ int ep_recv_or_notif_impl(ulmk_ep_t ep_id, ulmk_notif_t notif_id,
 	if (!n)
 		return -ULMK_EINVAL;
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	matched = n->bits & mask;
 	if (matched) {
 		n->bits         &= ~matched;
 		res->is_notif    = 1;
 		res->notif_bits  = matched;
 		res->sender      = ULMK_TID_INVALID;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 1;
 	}
 
@@ -630,9 +500,6 @@ int ep_recv_or_notif_impl(ulmk_ep_t ep_id, ulmk_notif_t notif_id,
 		res->is_notif = 0;
 		res->msg      = cur->ipc_msg;
 		res->sender   = cur->ipc_sender;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
@@ -652,10 +519,6 @@ int ep_recv_or_notif_impl(ulmk_ep_t ep_id, ulmk_notif_t notif_id,
 
 	cur->state = UL_THREAD_STATE_BLOCKED;
 	ulmk_sched_dequeue_locked(cur);
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-	ulmk_sched_kick_pending();
-#endif
 	/*
 	 * Wake paths fill *rn_result_outptr (IPC via prepare_server_delivery,
 	 * notif via notif_signal).  Return 0 here; userspace sees the staged
@@ -668,47 +531,24 @@ int ep_destroy_impl(ulmk_ep_t ep_id)
 {
 	ulmk_endpoint_t *ep;
 	ulmk_thread_t   *th;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
 	ep->active = false;
 
 	while ((th = ipc_pop_head(&ep->send_queue)) != NULL) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		wake_blocked_on_destroy(th, ULMK_EINVAL);
-#ifndef UL_UNIT_TEST
-		key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	}
 
 	while ((th = ipc_pop_head(&ep->recv_queue)) != NULL) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		wake_blocked_on_destroy(th, ULMK_EINVAL);
-#ifndef UL_UNIT_TEST
-		key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	}
 
 #ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
 	ulmk_heap_free(ep);
-	ulmk_sched_kick_pending();
 #endif
 	return 0;
 }
