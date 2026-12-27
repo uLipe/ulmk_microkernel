@@ -677,8 +677,8 @@ def _run_build(args: argparse.Namespace) -> None:
         board_host,
     )
     component_flags = _component_cmake_flags(enabled, board_host)
-    if "silicon_wcet" in enabled:
-        component_flags.append("-DULMK_CONFIG_SYSCALL_WCET=1")
+    wcet = "silicon_wcet" in enabled or args.syscall_wcet
+    component_flags.append(f"-DULMK_CONFIG_SYSCALL_WCET={int(wcet)}")
     enable_smp = bool(getattr(args, "enable_smp", False))
     if "silicon_smp_smoke" in enabled:
         enable_smp = True
@@ -1267,6 +1267,11 @@ examples:
         "--optimize-size",
         action="store_true",
         help="Compile kernel/arch with -Os instead of the default -Ofast",
+    )
+    build_p.add_argument(
+        "--syscall-wcet",
+        action="store_true",
+        help="Instrument the syscall router in the demo ELF (automatic for silicon_wcet)",
     )
     build_p.add_argument(
         "--enable-smp",
