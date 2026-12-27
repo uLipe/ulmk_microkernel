@@ -20,6 +20,9 @@ void ulmk_area_set_init(struct ulmk_area_set *s)
 {
 	s->head  = NULL;
 	s->count = 0u;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	s->physical.size = 0u;
+#endif
 }
 
 static bool overlaps(uintptr_t a, size_t alen, uintptr_t b, size_t blen)
@@ -33,9 +36,17 @@ int ulmk_area_insert(struct ulmk_area_set *s, uintptr_t base, size_t size,
 {
 	struct ulmk_area **link;
 	struct ulmk_area *a;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	bool physical = type == ULMK_REGION_PERIPH || type == ULMK_REGION_SHARED;
+#endif
 
 	if (!s || size == 0u || base + size < base)
 		return ULMK_EINVAL;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	if (physical && s->physical.size) {
+		return ULMK_ENOSPC;
+	}
+#endif
 
 	/*
 	 * Areas held by one thread never overlap: the fault handler resolves
@@ -59,6 +70,7 @@ int ulmk_area_insert(struct ulmk_area_set *s, uintptr_t base, size_t size,
 	a->perms   = perms;
 	a->type    = type;
 	a->flags   = flags;
+	a->resource_id = parent ? parent->resource_id : UINT8_MAX;
 	a->set     = s;
 	a->child   = NULL;
 	a->parent  = parent;
@@ -70,6 +82,13 @@ int ulmk_area_insert(struct ulmk_area_set *s, uintptr_t base, size_t size,
 	a->next = *link;
 	*link   = a;
 	s->count++;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	if (physical) {
+		s->physical = (ulmk_arch_region_t){
+			.base = base, .size = size, .perms = perms, .type = type,
+		};
+	}
+#endif
 
 	if (out)
 		*out = a;
@@ -128,6 +147,11 @@ static void set_unlink(struct ulmk_area *a)
 	}
 	a->next = NULL;
 	a->set  = NULL;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	if (a->type == ULMK_REGION_PERIPH || a->type == ULMK_REGION_SHARED) {
+		s->physical.size = 0u;
+	}
+#endif
 	ulmk_kern_area_dropped(s);
 }
 
@@ -211,12 +235,15 @@ void ulmk_area_set_release(struct ulmk_area_set *s)
 }
 
 int ulmk_area_inherit(struct ulmk_area_set *dst,
-		      const struct ulmk_area_set *src)
+		      const struct ulmk_area_set *src, bool allow_mmio)
 {
 	struct ulmk_area *a;
 	int rc;
 
 	for (a = src->head; a; a = a->next) {
+		if (a->type == ULMK_REGION_PERIPH && !allow_mmio) {
+			continue;
+		}
 		rc = ulmk_area_insert(dst, a->base, a->size, a->perms,
 				      a->type, 0u, a, NULL);
 		if (rc != ULMK_OK)

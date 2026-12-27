@@ -26,7 +26,13 @@ static const ulmk_sched_class_t * UL_KERNEL_BSS sched_class;
 
 void ulmk_sched_mpu_switch(const ulmk_thread_t *th)
 {
-	ulmk_arch_mpu_switch(&th->stack_region, th->stack_region.size ? 1u : 0u,
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	const ulmk_arch_region_t *pin = &th->areas.physical;
+#else
+	const ulmk_arch_region_t *pin = &th->stack_region;
+#endif
+
+	ulmk_arch_mpu_switch(pin, pin->size ? 1u : 0u,
 			     th->privilege == ULMK_PRIV_KERNEL ? 0u : 1u);
 }
 

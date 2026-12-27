@@ -416,7 +416,7 @@ static void test_inherit(void)
 	ulmk_area_insert(&parent, (uintptr_t)b2, 128, RO, ULMK_REGION_HEAP,
 			 ULMK_AREA_BACKED, NULL, NULL);
 
-	CHECK(ulmk_area_inherit(&child, &parent) == ULMK_OK, "inherit ok");
+	CHECK(ulmk_area_inherit(&child, &parent, false) == ULMK_OK, "inherit ok");
 	CHECK(child.count == 2u, "child holds both");
 	CHECK(ulmk_area_find(&child, (uintptr_t)b2)->perms == RO,
 	      "perms carried over");
@@ -434,6 +434,42 @@ static void test_inherit(void)
 	CHECK(ulmk_heap_free_bytes() == free0, "no leak");
 }
 
+static void test_mmio_inheritance(void)
+{
+	struct ulmk_area_set parent;
+	struct ulmk_area_set child;
+	struct ulmk_area *area;
+	size_t free0;
+
+	reset();
+	free0 = ulmk_heap_free_bytes();
+	ulmk_area_set_init(&parent);
+	ulmk_area_set_init(&child);
+	CHECK(ulmk_area_insert(&parent, 0x40000000u, 256u, RW, ULMK_REGION_PERIPH,
+			       0u, NULL, &area) == ULMK_OK, "driver mapped device");
+	area->resource_id = 63u;
+	CHECK(ulmk_area_inherit(&child, &parent, false) == ULMK_OK && !child.count,
+	      "lowering to USER drops inherited MMIO");
+	CHECK(ulmk_area_inherit(&child, &parent, true) == ULMK_OK &&
+	      child.head && child.head->resource_id == 63u, "driver retains device ID");
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	CHECK(ulmk_area_insert(&child, 0x50000000u, 128u, RO, ULMK_REGION_SHARED,
+			       0u, NULL, NULL) == ULMK_ENOSPC, "only one physical slot");
+	CHECK(child.physical.base == area->base && child.physical.size == area->size &&
+	      child.physical.perms == RW, "failed map preserves inherited slot");
+#endif
+	ulmk_area_revoke(area);
+	CHECK(!child.count && ulmk_heap_free_bytes() == free0, "MMIO revoked with parent");
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	CHECK(!parent.physical.size && !child.physical.size, "revoke clears both slots");
+	CHECK(ulmk_area_insert(&child, 0x50000000u, 128u, RO, ULMK_REGION_SHARED,
+			       0u, NULL, NULL) == ULMK_OK &&
+	      child.physical.perms == RO, "reuse slot without stale write permission");
+	ulmk_area_set_release(&child);
+	CHECK(!child.physical.size && ulmk_heap_free_bytes() == free0, "release clears slot");
+#endif
+}
+
 int main(void)
 {
 	test_insert_sorted_disjoint();
@@ -444,6 +480,7 @@ int main(void)
 	test_revoke_middle();
 	test_holder_death();
 	test_inherit();
+	test_mmio_inheritance();
 
 	printf("\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;

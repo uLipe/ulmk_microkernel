@@ -12,20 +12,20 @@
 #include <stdint.h>
 #include <ulmk/microkernel.h>
 #include <ulmk/board.h>
+#include <ulmk/resources.h>
 
-#define FINISHER_BASE   0x00100000UL
-#define FINISHER_SIZE   0x1000U
+#define FINISHER_BASE   ULMK_DT_FINISHER_BASE
 #define FINISHER_PASS   0x5555U
 
 __attribute__((noreturn)) void ulmk_board_sim_exit(int code)
 {
 	volatile uint32_t *fin;
 
-	fin = (volatile uint32_t *)ulmk_mem_map(
-		(void *)FINISHER_BASE,
-		FINISHER_SIZE,
-		ULMK_PERM_READ | ULMK_PERM_WRITE,
-		ULMK_MMAP_PERIPH);
+	fin = ulmk_mem_map_resource(ULMK_RESOURCE_ID_FINISHER,
+				    ULMK_PERM_READ | ULMK_PERM_WRITE);
+	if ((uintptr_t)fin != FINISHER_BASE) {
+		ulmk_thread_exit();
+	}
 
 	*fin = FINISHER_PASS | ((uint32_t)(code & 0xFF) << 16);
 

@@ -5,9 +5,9 @@
  * Per-thread memory areas — kernel/include/ulmk_area_internal.h
  * Not part of the public API.
  *
- * An area is a range a thread may touch from userspace.  Areas are never
- * programmed up front: the MPU/PMP fault handler looks the faulting address
- * up here and loads a window on demand.  Every area either owns its range
+ * An area is a range a thread may touch from userspace. A fault loads a
+ * window on demand unless the port needs a pinned physical mapping.
+ * Every area either owns its range
  * (origin) or was derived from another area by grant or inheritance; the
  * derivation tree drives cascading revocation.
  */
@@ -36,11 +36,15 @@ struct ulmk_area {
 	uint32_t		 perms;
 	uint8_t			 type;		/* ULMK_REGION_* */
 	uint8_t			 flags;
+	uint8_t			 resource_id;	/* PERIPH and SHARED only */
 };
 
 struct ulmk_area_set {
 	struct ulmk_area	*head;
 	uint16_t		 count;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	ulmk_arch_region_t	 physical;
+#endif
 };
 
 void ulmk_area_set_init(struct ulmk_area_set *s);
@@ -59,7 +63,7 @@ bool ulmk_area_range_ok(const struct ulmk_area_set *s, uintptr_t addr,
 void ulmk_area_revoke(struct ulmk_area *a);
 void ulmk_area_set_release(struct ulmk_area_set *s);
 int ulmk_area_inherit(struct ulmk_area_set *dst,
-		      const struct ulmk_area_set *src);
+		      const struct ulmk_area_set *src, bool allow_mmio);
 
 int ulmk_area_window(const struct ulmk_area *a, uintptr_t addr,
 		     ulmk_arch_region_t *win);

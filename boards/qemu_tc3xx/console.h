@@ -5,8 +5,7 @@
  * Userspace console API — boards/qemu_tc3xx/console.h
  *
  * Provides character output for userspace threads running on the QEMU
- * TC3xx target.  Internally maps the virtual debug device via ulmk_mem_map
- * (ULMK_MMAP_PERIPH) so no direct MMIO access is performed before mapping.
+ * TC3xx target through the board console IPC server.
  *
  * Usage:
  *   console_init();          -- call once from the root thread
@@ -20,8 +19,7 @@
 #include <stdarg.h>
 
 /*
- * Map the virtual debug device into the calling thread's address space.
- * Must be called once before any console_puts / console_printf call.
+ * Start the console server from the root thread if not already running.
  */
 void console_init(void);
 

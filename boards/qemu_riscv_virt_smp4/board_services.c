@@ -46,13 +46,11 @@ static void board_server(void *arg)
 
 	(void)arg;
 
-	g_uart = (volatile uint8_t *)ulmk_mem_map(
-		(void *)(uintptr_t)BOARD_CONSOLE_UART_BASE,
-		BOARD_CONSOLE_UART_MAP_SIZE,
-		ULMK_PERM_READ | ULMK_PERM_WRITE,
-		ULMK_MMAP_PERIPH);
-	if (!g_uart)
+	g_uart = ulmk_mem_map_resource(ULMK_RESOURCE_ID_CONSOLE,
+				       ULMK_PERM_READ | ULMK_PERM_WRITE);
+	if ((uintptr_t)g_uart != BOARD_CONSOLE_UART_BASE) {
 		ulmk_thread_exit();
+	}
 
 	reply.label    = 0u;
 	reply.words[0] = 0u;
@@ -107,11 +105,10 @@ ulmk_tid_t board_console_start(const ulmk_boot_info_t *info)
 	attr.priority   = 1u;
 	attr.stack_size = 4096u;
 	attr.privilege  = ULMK_PRIV_DRIVER;
+	attr.caps = ULMK_CAP_MAP_PERIPH;
+	attr.resource_mask = UINT64_C(1) << ULMK_RESOURCE_ID_CONSOLE;
 
 	g_tid = ulmk_thread_create(&attr);
-	if (g_tid == ULMK_TID_INVALID)
-		return ULMK_TID_INVALID;
-	ulmk_cap_grant(g_tid, ULMK_CAP_MAP_PERIPH);
 	return g_tid;
 }
 

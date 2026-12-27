@@ -183,6 +183,7 @@ typedef struct {
 #define ULMK_MMAP_ANON		(1u << 0)
 #define ULMK_MMAP_PERIPH	(1u << 1)
 #define ULMK_MMAP_SHARED	(1u << 2)  /* fixed phys window, Normal NC */
+#define ULMK_MMAP_RESOURCE	(1u << 3)  /* hint = resource ID, size = 0 */
 
 /* =========================================================================
  * IRQ handler type — userspace attach callback (ISR fast-path)
@@ -655,9 +656,9 @@ static inline int ulmk_notif_destroy(ulmk_notif_t notif)
 /* =========================================================================
  * Memory API — docs/api_spec.md §9
  *
- * A mapping adds an area to the calling thread; nothing is programmed into
- * the MPU/PMP until the thread first touches it.  Areas are private unless
- * granted (ulmk_mem_grant) or inherited at thread creation.
+ * A mapping adds an area to the calling thread. Most ports load windows on
+ * first access; ports without a usable fault address pin physical mappings.
+ * Areas are private unless granted or inherited at thread creation.
  * ========================================================================= */
 
 /**
@@ -665,11 +666,13 @@ static inline int ulmk_notif_destroy(ulmk_notif_t notif)
  * @param hint  Physical base for @c ULMK_MMAP_PERIPH / @c ULMK_MMAP_SHARED;
  *              ignored for @c ULMK_MMAP_ANON.
  * @param size  Region size in bytes.
- * @param perms Permission mask of @c ULMK_PERM_* flags.
+ * @param perms Read, or read and write. Dynamic areas are never executable.
  * @param flags @c ULMK_MMAP_ANON (kernel heap, requires @c ULMK_CAP_HEAP),
  *              @c ULMK_MMAP_PERIPH (MMIO, requires @c ULMK_CAP_MAP_PERIPH),
  *              or @c ULMK_MMAP_SHARED (fixed physical window / SDRAM / FB;
  *              requires @c ULMK_CAP_MAP_SHARED).
+ * @note A physical range must fit in one delegated resource of the requested
+ *       kind. MMIO also requires driver privilege.
  * @return Base address of the mapping, or NULL on failure.
  */
 static inline void *ulmk_mem_map(void *hint, size_t size,
@@ -684,6 +687,18 @@ static inline void *ulmk_mem_map(void *hint, size_t size,
 	if ((int32_t)r < 0 && (int32_t)r >= -16)
 		return NULL;
 	return (void *)(uintptr_t)r;
+}
+
+/**
+ * @brief Map one complete delegated board resource by its stable DTS ID.
+ * @param id Board resource ID, not an address or mask.
+ * @param perms Read, or read and write.
+ * @return Physical base or NULL. The kernel selects the required operation
+ *         flag from the resource kind; MMIO requires driver privilege.
+ */
+static inline void *ulmk_mem_map_resource(uint32_t id, uint32_t perms)
+{
+	return ulmk_mem_map((void *)(uintptr_t)id, 0u, perms, ULMK_MMAP_RESOURCE);
 }
 
 /**
@@ -723,7 +738,9 @@ static inline int ulmk_free(void *ptr)
  * @param addr   Base address of the region.
  * @param size   Region size in bytes.
  * @param target Thread to grant access to.
- * @param perms  Permission mask of @c ULMK_PERM_* flags.
+ * @param perms  Read, or read and write, limited to the source permissions.
+ * @note A physical grant requires the target to hold the resource ID and
+ *       mapping capability. MMIO also requires driver privilege.
  * @return @c ULMK_OK or an error code.
  */
 static inline int ulmk_mem_grant(void *addr, size_t size,

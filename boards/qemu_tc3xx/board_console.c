@@ -12,11 +12,8 @@
 #include <stddef.h>
 #include <stdarg.h>
 #include <ulmk/microkernel.h>
+#include <ulmk/resources.h>
 #include "board_console.h"
-
-#define VIRT_BASE        0xBF000000UL
-#define VIRT_REGION_SIZE 0x40U
-#define VIRT_PUTCHAR_OFF 0x20U
 
 #define CONSOLE_MSG_PUTC	1u
 #define CONSOLE_MSG_WRITE	2u
@@ -26,34 +23,29 @@
 #define CONSOLE_FMT_BUF		160u
 
 static ulmk_ep_t g_ep __attribute__((section(".user_bss")));
-static volatile uint32_t *g_putchar __attribute__((section(".user_bss")));
-
-static void console_putc_hw(char c)
-{
-	if (g_putchar)
-		*g_putchar = (uint32_t)(uint8_t)c;
-}
+static ulmk_tid_t g_tid __attribute__((section(".user_bss")));
 
 static void console_server(void *arg)
 {
 	ulmk_msg_t msg;
 	ulmk_tid_t sender;
+	volatile uint32_t *reg;
 	const char *buf;
 	uint32_t len;
 	uint32_t i;
 
 	(void)arg;
 
-	g_putchar = (volatile uint32_t *)((uintptr_t)ulmk_mem_map(
-		(void *)VIRT_BASE,
-		VIRT_REGION_SIZE,
-		ULMK_PERM_READ | ULMK_PERM_WRITE,
-		ULMK_MMAP_PERIPH) + VIRT_PUTCHAR_OFF);
+	reg = ulmk_mem_map_resource(ULMK_RESOURCE_ID_CONSOLE,
+				    ULMK_PERM_READ | ULMK_PERM_WRITE);
+	if ((uintptr_t)reg != ULMK_DT_CONSOLE_BASE) {
+		ulmk_thread_exit();
+	}
 
 	for (;;) {
 		ulmk_ep_recv(g_ep, &msg, &sender);
 		if (msg.label == CONSOLE_MSG_PUTC) {
-			console_putc_hw((char)(uint8_t)msg.words[0]);
+			*reg = (uint8_t)msg.words[0];
 		} else if (msg.label == CONSOLE_MSG_WRITE) {
 			buf = (const char *)&msg.words[1];
 			len = msg.words[0];
@@ -62,8 +54,9 @@ static void console_server(void *arg)
 			if (buf && len > 0u) {
 				if (len > CONSOLE_WRITE_MAX)
 					len = CONSOLE_WRITE_MAX;
-				for (i = 0u; i < len; i++)
-					console_putc_hw(buf[i]);
+				for (i = 0u; i < len; i++) {
+					*reg = (uint8_t)buf[i];
+				}
 			}
 		}
 		ulmk_ep_reply(sender, &(ulmk_msg_t){0});
@@ -303,13 +296,16 @@ void board_console_printf(const char *fmt, ...)
 ulmk_tid_t board_console_start(const ulmk_boot_info_t *info)
 {
 	ulmk_thread_attr_t attr = {0};
-	ulmk_tid_t         tid;
 
 	(void)info;
 
+	if (g_tid != ULMK_TID_INVALID) {
+		return g_tid;
+	}
 	g_ep = ulmk_ep_create();
-	if (g_ep == ULMK_EP_INVALID)
+	if (g_ep == ULMK_EP_INVALID) {
 		return ULMK_TID_INVALID;
+	}
 
 	attr.name       = "bcon";
 	attr.entry      = console_server;
@@ -317,10 +313,9 @@ ulmk_tid_t board_console_start(const ulmk_boot_info_t *info)
 	attr.priority   = 1u;
 	attr.stack_size = 1024u;
 	attr.privilege  = ULMK_PRIV_DRIVER;
+	attr.caps = ULMK_CAP_MAP_PERIPH;
+	attr.resource_mask = UINT64_C(1) << ULMK_RESOURCE_ID_CONSOLE;
 
-	tid = ulmk_thread_create(&attr);
-	if (tid == ULMK_TID_INVALID)
-		return ULMK_TID_INVALID;
-	ulmk_cap_grant(tid, ULMK_CAP_MAP_PERIPH);
-	return tid;
+	g_tid = ulmk_thread_create(&attr);
+	return g_tid;
 }

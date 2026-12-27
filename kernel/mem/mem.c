@@ -6,9 +6,8 @@
  * Implements: kernel/syscall/syscall_router.h ulmk_kern_mem_* prototypes
  * Reference: docs/api_spec.md §9
  *
- * Mapping only records an area.  The MPU/PMP is loaded lazily from
- * ulmk_kern_mem_fault() when the thread first touches it, so the number of
- * areas a thread holds is not bounded by the hardware slot count.
+ * Mapping records an area. Ports with fault addresses load a window on
+ * first touch; ports without them pin the physical area on switch.
  */
 
 #include <stdint.h>
@@ -25,7 +24,89 @@
 #include <kernel/include/ulmk_xcall.h>
 #include <ulmk_arch.h>
 
-#define MEM_PERMS	(ULMK_PERM_READ | ULMK_PERM_WRITE | ULMK_PERM_EXEC)
+#define MEM_PERMS	(ULMK_PERM_READ | ULMK_PERM_WRITE)
+
+#if ULMK_CONFIG_BOARD_RESOURCES
+extern const ulmk_boot_resource_t ulmk_board_resources[];
+#endif
+
+static bool data_perms_valid(uint32_t perms)
+{
+	return (perms & ULMK_PERM_READ) && !(perms & ~(MEM_PERMS | ULMK_PERM_USER));
+}
+
+static bool holds_resource(const ulmk_thread_t *th, uint32_t id)
+{
+	return id < ULMK_RESOURCE_LIMIT && (th->resource_mask & (UINT64_C(1) << id));
+}
+
+static bool can_map_type(const ulmk_thread_t *th, uint8_t type)
+{
+	if (type == ULMK_REGION_PERIPH) {
+		return th->privilege == ULMK_PRIV_DRIVER &&
+		       (th->cap_flags & ULMK_CAP_MAP_PERIPH);
+	}
+	return type == ULMK_REGION_SHARED && (th->cap_flags & ULMK_CAP_MAP_SHARED);
+}
+
+#if ULMK_CONFIG_BOARD_RESOURCES
+/* Only the address-based API needs reverse lookup. Test membership before
+ * indexing: sparse catalogues end at the highest exported ID, not at 63. */
+static uint32_t resource_for_range(uint64_t mask, uintptr_t base, size_t size)
+{
+	const ulmk_boot_resource_t *r;
+	uint32_t id;
+
+	for (id = 0u; mask; id++, mask >>= 1) {
+		if (!(mask & 1u)) {
+			continue;
+		}
+		r = &ulmk_board_resources[id];
+		if (base >= r->base && size <= r->size &&
+		    base - r->base <= r->size - size) {
+			return id;
+		}
+	}
+	return ULMK_RESOURCE_LIMIT;
+}
+
+static int physical_area(const ulmk_thread_t *cur, uint32_t flags,
+			 ulmk_arch_region_t *region, uint8_t *resource_id)
+{
+	const ulmk_boot_resource_t *r;
+	uint32_t id;
+	bool mmio;
+
+	if (flags == ULMK_MMAP_RESOURCE && !region->size) {
+		id = region->base;
+	} else if ((flags == ULMK_MMAP_PERIPH || flags == ULMK_MMAP_SHARED) &&
+		   region->size) {
+		id = resource_for_range(cur->resource_mask, region->base, region->size);
+	} else {
+		return ULMK_EINVAL;
+	}
+	if (!holds_resource(cur, id)) {
+		return ULMK_EPERM;
+	}
+	r = &ulmk_board_resources[id];
+	mmio = r->kind == ULMK_RESOURCE_MMIO;
+	region->type = mmio ? ULMK_REGION_PERIPH : ULMK_REGION_SHARED;
+	if (!can_map_type(cur, region->type)) {
+		return ULMK_EPERM;
+	}
+	if (flags == ULMK_MMAP_RESOURCE) {
+		region->base = r->base;
+		region->size = r->size;
+	} else if (mmio != (flags == ULMK_MMAP_PERIPH)) {
+		return ULMK_EPERM;
+	}
+	if (!region->base || ((region->base | region->size) & (ULMK_ARCH_MPU_WIN_MIN - 1u))) {
+		return ULMK_EINVAL;
+	}
+	*resource_id = (uint8_t)id;
+	return ULMK_OK;
+}
+#endif
 
 static ulmk_thread_t *set_owner(struct ulmk_area_set *s)
 {
@@ -42,7 +123,11 @@ void ulmk_kern_area_dropped(struct ulmk_area_set *s)
 	ulmk_thread_t *th = set_owner(s);
 
 	if (th == ulmk_sched_current()) {
+#if ULMK_ARCH_MPU_EAGER_PHYS
+		ulmk_sched_mpu_switch(th);
+#else
 		ulmk_arch_mpu_flush();
+#endif
 		return;
 	}
 #if ULMK_CONFIG_ENABLE_SMP
@@ -64,7 +149,11 @@ void ulmk_kern_area_retire(struct ulmk_area *a)
 static uint32_t mpu_flush_xcall(void *arg)
 {
 	(void)arg;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	ulmk_sched_mpu_switch(ulmk_sched_current());
+#else
 	ulmk_arch_mpu_flush();
+#endif
 	return 0u;
 }
 #endif
@@ -127,51 +216,59 @@ uint32_t ulmk_kern_mem_map(uint32_t hint, uint32_t size,
 {
 	ulmk_thread_t *cur = ulmk_sched_current();
 	ulmk_arch_irq_key_t key;
-	uintptr_t base;
-	size_t    len = size;
-	uint8_t   type;
-	uint8_t   aflags = 0u;
-	int       rc;
+	ulmk_arch_region_t region = { .base = hint, .size = size };
+	struct ulmk_area *area;
+	uint8_t id = UINT8_MAX;
+	uint8_t aflags = 0u;
+	int rc;
 
-	if (!cur || size == 0u)
-		return (uint32_t)(int32_t)ULMK_EINVAL;
-
-	if (flags & ULMK_MMAP_PERIPH) {
-		type = ULMK_REGION_PERIPH;
-	} else if (flags & ULMK_MMAP_SHARED) {
-		type = ULMK_REGION_SHARED;
-	} else if (flags & ULMK_MMAP_ANON) {
-		type   = ULMK_REGION_HEAP;
-		aflags = ULMK_AREA_BACKED;
-	} else {
+	if (!cur || !data_perms_valid(perms)) {
 		return (uint32_t)(int32_t)ULMK_EINVAL;
 	}
-
-	if (aflags & ULMK_AREA_BACKED) {
-		/* The block is granule-rounded anyway; let windows use it all. */
-		len  = (len + ULMK_ARCH_REGION_ALIGN - 1u) &
-		       ~(size_t)(ULMK_ARCH_REGION_ALIGN - 1u);
-		base = (uintptr_t)ulmk_heap_aligned_alloc(ULMK_ARCH_REGION_ALIGN,
-							  len);
-		if (!base)
-			return (uint32_t)(int32_t)ULMK_ENOMEM;
-	} else {
-		if (hint == 0u)
+	if (flags == ULMK_MMAP_ANON) {
+		if (!size || size > UINT32_MAX - (ULMK_ARCH_REGION_ALIGN - 1u)) {
 			return (uint32_t)(int32_t)ULMK_EINVAL;
-		base = (uintptr_t)hint;
+		}
+		region.type = ULMK_REGION_HEAP;
+		aflags = ULMK_AREA_BACKED;
+		/* The block is granule-rounded anyway; let windows use it all. */
+		region.size = (size + ULMK_ARCH_REGION_ALIGN - 1u) &
+			      ~(size_t)(ULMK_ARCH_REGION_ALIGN - 1u);
+		region.base = (uintptr_t)ulmk_heap_aligned_alloc(ULMK_ARCH_REGION_ALIGN,
+								 region.size);
+		if (!region.base) {
+			return (uint32_t)(int32_t)ULMK_ENOMEM;
+		}
+	} else {
+#if ULMK_CONFIG_BOARD_RESOURCES
+		rc = physical_area(cur, flags, &region, &id);
+		if (rc != ULMK_OK) {
+			return (uint32_t)(int32_t)rc;
+		}
+#else
+		return (uint32_t)(int32_t)ULMK_EPERM;
+#endif
 	}
 
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
-	rc = ulmk_area_insert(&cur->areas, base, len, perms & MEM_PERMS, type,
-			      aflags, NULL, NULL);
+	rc = ulmk_area_insert(&cur->areas, region.base, region.size, perms & MEM_PERMS,
+			      region.type, aflags, NULL, &area);
+	if (rc == ULMK_OK) {
+		area->resource_id = id;
+#if ULMK_ARCH_MPU_EAGER_PHYS
+		if (id != UINT8_MAX) {
+			ulmk_sched_mpu_switch(cur);
+		}
+#endif
+	}
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
 
 	if (rc != ULMK_OK) {
 		if (aflags & ULMK_AREA_BACKED)
-			ulmk_heap_free((void *)base);
+			ulmk_heap_free((void *)region.base);
 		return (uint32_t)(int32_t)rc;
 	}
-	return (uint32_t)base;
+	return (uint32_t)region.base;
 }
 
 /*
@@ -209,8 +306,9 @@ uint32_t ulmk_kern_mem_grant(uint32_t addr, uint32_t size,
 	int rc;
 
 	(void)size;
-	if (!cur || addr == 0u)
+	if (!cur || addr == 0u || !data_perms_valid(perms)) {
 		return (uint32_t)(int32_t)ULMK_EINVAL;
+	}
 
 	target = ulmk_thread_by_tid((ulmk_tid_t)target_tid);
 	if (!target)
@@ -218,7 +316,8 @@ uint32_t ulmk_kern_mem_grant(uint32_t addr, uint32_t size,
 
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
 	a = ulmk_area_find_base(&cur->areas, (uintptr_t)addr);
-	if (!a) {
+	if (!a || ((a->type == ULMK_REGION_PERIPH || a->type == ULMK_REGION_SHARED) &&
+		   (!holds_resource(target, a->resource_id) || !can_map_type(target, a->type)))) {
 		rc = ULMK_EPERM;
 	} else {
 		/*
@@ -291,7 +390,8 @@ int ulmk_mem_thread_inherit(ulmk_thread_t *child, const ulmk_thread_t *parent)
 	int rc;
 
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
-	rc = ulmk_area_inherit(&child->areas, &parent->areas);
+	rc = ulmk_area_inherit(&child->areas, &parent->areas,
+			       child->privilege == ULMK_PRIV_DRIVER);
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
 	return rc;
 }
