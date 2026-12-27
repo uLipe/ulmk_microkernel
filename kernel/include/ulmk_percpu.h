@@ -27,7 +27,6 @@
 
 struct ulmk_thread;
 struct ulmk_area;
-struct ulmk_xcall;
 
 struct ulmk_percpu {
 	struct ulmk_thread *current;
@@ -53,9 +52,6 @@ struct ulmk_percpu {
 	uint32_t            ipi_pending;
 	/* Remote CPUs whose running thread lost an area (see mem.c). */
 	uint32_t            mpu_shootdown;
-	/* Pending cross-CPU request; see kernel/sched/xcall.c. */
-	ulmk_spinlock_t     xcall_lock;
-	struct ulmk_xcall  *xcall;
 #endif
 };
 

@@ -4,9 +4,8 @@
  *
  * Cross-CPU calls — kernel/sched/xcall.c
  *
- * One request slot per CPU.  The request lives on the caller's kernel stack
- * and is only touched under the target's slot lock, so the caller may return
- * as soon as it sees it done.
+ * Each source owns one producer index per destination. IRQs are off,
+ * so the only re-entry is explicit service while waiting for a peer.
  */
 
 #include <stdbool.h>
@@ -17,75 +16,104 @@
 #include <ulmk_arch.h>
 
 #if ULMK_CONFIG_ENABLE_SMP
+#include <kernel/include/ulmk_ipiq.h>
+#include <kernel/include/ulmk_printk.h>
 
-struct ulmk_xcall {
-	ulmk_xcall_fn_t	 fn;
-	void		*arg;
-	uint32_t	 rc;
-	bool		 done;
+struct ulmk_completion {
+	uint32_t rc;
+	uint32_t done;
 };
+
+static struct ulmk_ipiq inbox[ULMK_NR_CPUS][ULMK_NR_CPUS - 1u];
+
+static struct ulmk_ipiq *route(uint32_t src, uint32_t dst)
+{
+	return &inbox[dst][src - (src > dst)];
+}
+
+static void run_request(struct ulmk_request *req)
+{
+	struct ulmk_completion *reply = req->reply;
+	uint32_t rc = req->fn(req->arg);
+
+	/* An asynchronous callback may have consumed its own storage. */
+	if (reply) {
+		reply->rc = rc;
+		ulmk_ipiq_publish(&reply->done, 1u);
+	}
+}
 
 void ulmk_xcall_service(void)
 {
-	struct ulmk_percpu *pc = ulmk_percpu();
-	struct ulmk_xcall *x;
-	uint32_t rc;
+	uint32_t me = ulmk_arch_cpu_id();
+	uint32_t i;
+	bool pending = false;
 
-	ulmk_arch_spin_lock(&pc->xcall_lock);
-	x = pc->xcall;
-	pc->xcall = NULL;
-	ulmk_arch_spin_unlock(&pc->xcall_lock);
-	if (!x)
+	for (i = 0u; i < ULMK_NR_CPUS - 1u; i++) {
+		struct ulmk_ipiq *q = &inbox[me][i];
+		struct ulmk_request *req;
+		uint32_t count;
+
+		for (count = 0u; count < ULMK_IPIQ_CAPACITY; count++) {
+			req = ulmk_ipiq_pop(q);
+			if (!req) {
+				break;
+			}
+			run_request(req);
+		}
+		if (count == ULMK_IPIQ_CAPACITY && ulmk_ipiq_pending(q)) {
+			pending = true;
+		}
+	}
+	if (pending) {
+		ulmk_arch_ipi_pulse_self();
+	}
+}
+
+/*
+ * Never abandon a published pointer or return a false shootdown ACK.
+ * Failure of a CPU to progress is fatal; this is a poll budget, not time.
+ */
+static void progress(uint32_t cpu, uint32_t *budget)
+{
+	if (!--*budget) {
+		ulmk_printk("IPIQ stalled on CPU%u\n", (unsigned)cpu);
+		ulmk_kern_trap_panic();
+	}
+	ulmk_xcall_service();
+}
+
+void ulmk_xcall_post(uint32_t cpu, struct ulmk_request *req)
+{
+	uint32_t me = ulmk_arch_cpu_id();
+	struct ulmk_ipiq *q;
+	uint32_t budget = 1u << 20;
+
+	if (cpu == me) {
+		run_request(req);
 		return;
-
-	rc = x->fn(x->arg);
-
-	ulmk_arch_spin_lock(&pc->xcall_lock);
-	x->rc   = rc;
-	x->done = true;
-	ulmk_arch_spin_unlock(&pc->xcall_lock);
+	}
+	q = route(me, cpu);
+	while (!ulmk_ipiq_push(q, req)) {
+		progress(cpu, &budget);
+	}
+	ulmk_arch_send_ipi(cpu);
 }
 
 uint32_t ulmk_xcall(uint32_t cpu, ulmk_xcall_fn_t fn, void *arg)
 {
-	struct ulmk_percpu *dst = ulmk_percpu_of(cpu);
-	struct ulmk_xcall x;
-	bool posted = false;
-	bool done = false;
+	struct ulmk_completion reply = { 0 };
+	struct ulmk_request req = { fn, arg, &reply };
+	uint32_t budget = 1u << 20;
 
-	/* An offline CPU runs nothing, so nothing there can race @fn. */
-	if (cpu == ulmk_arch_cpu_id() || !dst->online)
+	if (cpu == ulmk_arch_cpu_id()) {
 		return fn(arg);
-
-	x.fn   = fn;
-	x.arg  = arg;
-	x.rc   = 0u;
-	x.done = false;
-
-	/*
-	 * IRQs are off, so while waiting this CPU must keep serving its own
-	 * slot: two CPUs calling each other would otherwise spin forever.
-	 */
-	while (!posted) {
-		ulmk_arch_spin_lock(&dst->xcall_lock);
-		if (!dst->xcall) {
-			dst->xcall = &x;
-			posted = true;
-		}
-		ulmk_arch_spin_unlock(&dst->xcall_lock);
-		if (!posted)
-			ulmk_xcall_service();
 	}
-
-	ulmk_arch_send_ipi(cpu);
-
-	while (!done) {
-		ulmk_xcall_service();
-		ulmk_arch_spin_lock(&dst->xcall_lock);
-		done = x.done;
-		ulmk_arch_spin_unlock(&dst->xcall_lock);
+	ulmk_xcall_post(cpu, &req);
+	while (!ulmk_ipiq_observe(&reply.done)) {
+		progress(cpu, &budget);
 	}
-	return x.rc;
+	return reply.rc;
 }
 
 #endif /* ULMK_CONFIG_ENABLE_SMP */
