@@ -85,12 +85,14 @@ typedef struct {
 	size_t		 stack_size;
 	ulmk_privilege_t	 privilege;
 	/*
-	 * ULMK_CAP_INHERIT (0): the thread gets every capability and every
-	 * memory area of its creator.  Anything else: only the listed
-	 * capabilities the creator holds, and no areas (grant them later).
+	 * Zero caps and zero resource_mask inherit the creator's capabilities
+	 * and areas, except MMIO mappings when the child is USER. An explicit
+	 * selection inherits no areas. IDs must be a subset of the creator's;
+	 * ULMK_CAP_NONE requires a zero mask.
 	 */
 	uint32_t	 caps;
 	uint8_t		 cpu;		/* permanent affinity; 0 = CPU0 */
+	uint64_t	 resource_mask;	/* bit n selects board resource ID n */
 } ulmk_thread_attr_t;
 
 /* =========================================================================
@@ -155,8 +157,9 @@ typedef struct {
  * Capability flags — bitmask stored in ulmk_thread_t.cap_flags
  *
  * Checked by the syscall router before privileged operations.
- * Root thread starts with ULMK_CAP_ALL.  A thread never holds a capability
- * its creator did not hold (see ulmk_thread_attr_t.caps).
+ * Root governs delegation of the chip resources available at boot.
+ * Creation derives from the immediate parent; subsequent grants are
+ * limited to the granting thread's capabilities.
  * ========================================================================= */
 
 #define ULMK_CAP_SPAWN		(1u << 0)  /* may create threads */
@@ -166,7 +169,9 @@ typedef struct {
 #define ULMK_CAP_GRANT_CAP	(1u << 4)  /* may grant capabilities to others */
 #define ULMK_CAP_MAP_SHARED	(1u << 5)  /* may map shared phys windows (SDRAM/FB) */
 #define ULMK_CAP_HEAP		(1u << 6)  /* may allocate from the kernel heap */
-#define ULMK_CAP_ALL		0xFFu	   /* all capabilities; root thread initial */
+#define ULMK_CAP_ALL		(ULMK_CAP_SPAWN | ULMK_CAP_KILL | ULMK_CAP_IRQ | \
+				 ULMK_CAP_MAP_PERIPH | ULMK_CAP_GRANT_CAP | \
+				 ULMK_CAP_MAP_SHARED | ULMK_CAP_HEAP)
 
 #define ULMK_CAP_INHERIT	0u	   /* attr.caps: everything the creator has */
 #define ULMK_CAP_NONE		(1u << 31) /* attr.caps: explicitly nothing */
@@ -318,10 +323,11 @@ static inline void ulmk_tick_start(void)
 /**
  * @brief Create a runnable thread.
  * @param attr Thread attributes: entry, arg, stack_size, priority, privilege,
- *             capabilities (see @c ulmk_thread_attr_t.caps) and affinity.
- * @return New TID, or @c ULMK_TID_INVALID on failure.
- * @pre Caller holds @c ULMK_CAP_SPAWN; @p attr->privilege does not exceed
- *      the caller's.
+ *             capabilities, resource_mask and affinity.
+ * @return New TID, @c ULMK_TID_INVALID for invalid attributes or allocation
+ *         failure, or @c ULMK_EPERM cast to a TID if the caller lacks
+ *         @c ULMK_PRIV_DRIVER or @c ULMK_CAP_SPAWN.
+ * @pre The requested privilege and resource IDs cannot exceed the caller's.
  */
 static inline ulmk_tid_t ulmk_thread_create(const ulmk_thread_attr_t *attr)
 {
@@ -930,7 +936,7 @@ static inline int ulmk_irq_detach(uint8_t srpn)
  * ========================================================================= */
 
 /**
- * @brief Grant capabilities to another thread.
+ * @brief Grant operation flags without changing privilege or resource IDs.
  * @param target Thread to receive the capabilities.
  * @param caps   Mask of @c ULMK_CAP_* flags to grant.
  * @return @c ULMK_OK or an error code.

@@ -5,14 +5,7 @@
  * Compiles thread.c directly with stubs for arch, scheduler, and
  * the phys allocator.  No QEMU or hardware required.
  *
- * ulmk_kern_thread_spawn takes uint32_t attr_ptr (TriCore 32-bit ABI).
- * On 64-bit hosts all pointer addresses exceed uint32_t range, so spawn
- * cannot be exercised with real attrs here — only the NULL-attr rejection
- * path (attr_ptr = 0) is covered.  The full spawn path is validated by
- * the thread_lifecycle_integ QEMU test.
- *
- * All threads needed for lifecycle tests are created via ulmk_thread_init,
- * which takes native types.
+ * The spawn handler takes a native address; host TIDs remain small integers.
  *
  * Test plan:
  *   1.  thread_init: valid inputs — returns ULMK_OK, ctx_init called.
@@ -81,12 +74,32 @@ void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 }
 
 
-/* ── Heap stubs (kernel heap not needed for unit tests) ──────────────────── */
+/* Distinct storage for every live entry in the thread registry. */
+static ulmk_thread_t spawn_tcbs[8];
+static uint8_t spawn_stacks[8][256];
+static unsigned int spawn_count;
+static unsigned int inherit_count;
+
+void *ulmk_heap_alloc(size_t size)
+{
+	if (size != sizeof(ulmk_thread_t) ||
+	    spawn_count >= sizeof(spawn_tcbs) / sizeof(spawn_tcbs[0])) {
+		return NULL;
+	}
+	return &spawn_tcbs[spawn_count++];
+}
+
+void *ulmk_heap_aligned_alloc(size_t align, size_t size)
+{
+	(void)align;
+	if (!spawn_count || size > sizeof(spawn_stacks[0])) {
+		return NULL;
+	}
+	return spawn_stacks[spawn_count - 1u];
+}
 
 void   ulmk_heap_init(uintptr_t base, size_t size) { (void)base; (void)size; }
-void  *ulmk_heap_alloc(size_t size)                { (void)size; return NULL; }
 void   ulmk_heap_free(void *ptr)                   { (void)ptr; }
-void  *ulmk_heap_aligned_alloc(size_t a, size_t s) { (void)a; (void)s; return NULL; }
 size_t ulmk_heap_free_bytes(void)                  { return 0u; }
 
 /* ── Arch stubs ────────────────────────────────────────────────────────────── */
@@ -112,6 +125,7 @@ void ulmk_mem_thread_release(ulmk_thread_t *th) { g_released = th; }
 int ulmk_mem_thread_inherit(ulmk_thread_t *c, const ulmk_thread_t *p)
 {
 	(void)c; (void)p;
+	inherit_count++;
 	return ULMK_OK;
 }
 
@@ -182,7 +196,8 @@ static void dummy_entry(void *arg) { (void)arg; }
 static ulmk_thread_t *make_thread(uint8_t prio)
 {
 	ulmk_thread_attr_t attr = {
-		"t", dummy_entry, NULL, prio, 256, ULMK_PRIV_USER
+		.name = "t", .entry = dummy_entry, .priority = prio,
+		.stack_size = 256u, .privilege = ULMK_PRIV_USER,
 	};
 	ulmk_thread_t *th;
 	int          ret;
@@ -229,7 +244,9 @@ static int g_fail;
 
 static void test_init_valid(void)
 {
-	ulmk_thread_attr_t  attr = { "v", dummy_entry, NULL, 7, 256, ULMK_PRIV_USER };
+	ulmk_thread_attr_t attr = {
+		.entry = dummy_entry, .priority = 7u, .stack_size = 256u,
+	};
 	ulmk_thread_t      *th;
 	uint8_t          *stack;
 	int               r;
@@ -240,10 +257,12 @@ static void test_init_valid(void)
 	}
 	th    = &s_tcbs[s_tcb_idx];
 	stack = s_stacks[s_tcb_idx++];
+	th->resource_mask = UINT64_MAX;
 
 	r = ulmk_thread_init(th, &attr, stack);
 
 	EXPECT(r == ULMK_OK);
+	EXPECT(!th->resource_mask && !th->cap_flags);
 	EXPECT(g_ctx_init_count == 1);
 	EXPECT(th->priority == 7);
 	EXPECT(th->state == UL_THREAD_STATE_READY);
@@ -253,7 +272,7 @@ static void test_init_valid(void)
 
 static void test_init_null_th(void)
 {
-	ulmk_thread_attr_t attr = { "v", dummy_entry, NULL, 0, 256, ULMK_PRIV_USER };
+	ulmk_thread_attr_t attr = { .entry = dummy_entry, .stack_size = 256u };
 	uint8_t          stack[256];
 
 	EXPECT(ulmk_thread_init(NULL, &attr, stack) == ULMK_EINVAL);
@@ -269,7 +288,7 @@ static void test_init_null_attr(void)
 
 static void test_init_null_stack(void)
 {
-	ulmk_thread_attr_t attr = { "v", dummy_entry, NULL, 0, 256, ULMK_PRIV_USER };
+	ulmk_thread_attr_t attr = { .entry = dummy_entry, .stack_size = 256u };
 	ulmk_thread_t      th;
 
 	EXPECT(ulmk_thread_init(&th, &attr, NULL) == ULMK_EINVAL);
@@ -277,7 +296,7 @@ static void test_init_null_stack(void)
 
 static void test_init_null_entry(void)
 {
-	ulmk_thread_attr_t attr = { "v", NULL, NULL, 0, 256, ULMK_PRIV_USER };
+	ulmk_thread_attr_t attr = { .stack_size = 256u };
 	ulmk_thread_t      th;
 	uint8_t          stack[256];
 
@@ -286,7 +305,7 @@ static void test_init_null_entry(void)
 
 static void test_init_zero_stack_size(void)
 {
-	ulmk_thread_attr_t attr = { "v", dummy_entry, NULL, 0, 0, ULMK_PRIV_USER };
+	ulmk_thread_attr_t attr = { .entry = dummy_entry };
 	ulmk_thread_t      th;
 	uint8_t          stack[256];
 
@@ -300,6 +319,89 @@ static void test_spawn_null_attr(void)
 
 	EXPECT(r == (uint32_t)ULMK_TID_INVALID);
 	EXPECT(g_enqueue_count == 0);
+}
+
+static void test_root_delegation(void)
+{
+	const uint64_t high = UINT64_C(1) << 63;
+	ulmk_thread_attr_t attr = {
+		.entry = dummy_entry, .stack_size = 256u,
+		.privilege = ULMK_PRIV_DRIVER,
+	};
+	ulmk_thread_t *root = make_thread(0);
+	ulmk_thread_t *child;
+	ulmk_thread_t *grandchild;
+	uintptr_t ptr = (uintptr_t)&attr;
+	unsigned int before;
+
+	EXPECT(root != NULL);
+	root->privilege = ULMK_PRIV_DRIVER;
+	root->cap_flags = ULMK_CAP_ALL;
+	root->resource_mask = high | 1u;
+	g_current = root;
+	child = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(child && child->resource_mask == root->resource_mask);
+	EXPECT(child->cap_flags == ULMK_CAP_ALL && inherit_count == 1u);
+
+	attr.resource_mask = 1u;
+	child = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(child && child->resource_mask == 1u);
+	EXPECT(child->cap_flags == ULMK_CAP_ALL && inherit_count == 1u);
+
+	attr.caps = ULMK_CAP_SPAWN | ULMK_CAP_MAP_PERIPH;
+	attr.resource_mask = high;
+	child = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(child && child->resource_mask == high);
+	EXPECT(child->cap_flags == attr.caps && inherit_count == 1u);
+	g_current = child;
+	attr.caps = ULMK_CAP_INHERIT;
+	attr.resource_mask = 0u;
+	grandchild = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(grandchild && grandchild->resource_mask == high);
+	EXPECT(grandchild->cap_flags == child->cap_flags && inherit_count == 2u);
+
+	attr.caps = ULMK_CAP_ALL;
+	grandchild = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(grandchild && !grandchild->resource_mask);
+	EXPECT(grandchild->cap_flags == child->cap_flags && inherit_count == 2u);
+	attr.caps = ULMK_CAP_NONE;
+	grandchild = ulmk_thread_by_tid(ulmk_kern_thread_spawn(ptr));
+	EXPECT(grandchild && !grandchild->cap_flags && !grandchild->resource_mask);
+	EXPECT(inherit_count == 2u);
+
+	before = spawn_count;
+	attr.resource_mask = high;
+	EXPECT(ulmk_kern_thread_spawn(ptr) == ULMK_TID_INVALID);
+	attr.caps = ULMK_CAP_INHERIT;
+	attr.resource_mask = high | 1u;
+	EXPECT(ulmk_kern_thread_spawn(ptr) == ULMK_TID_INVALID);
+	attr.resource_mask = 0u;
+	attr.caps = ULMK_CAP_NONE | ULMK_CAP_SPAWN;
+	EXPECT(ulmk_kern_thread_spawn(ptr) == ULMK_TID_INVALID);
+	attr.caps = 1u << 7;
+	EXPECT(ulmk_kern_thread_spawn(ptr) == ULMK_TID_INVALID);
+	attr.caps = ULMK_CAP_INHERIT;
+	attr.privilege = ULMK_PRIV_KERNEL;
+	EXPECT(ulmk_kern_thread_spawn(ptr) == ULMK_TID_INVALID);
+	EXPECT(spawn_count == before && g_enqueue_count == (int)before);
+}
+
+static void test_cap_grant_bounds(void)
+{
+	ulmk_thread_t *giver = make_thread(1);
+	ulmk_thread_t *target = make_thread(2);
+	uint32_t tid;
+
+	EXPECT(giver && target);
+	g_current = giver;
+	giver->cap_flags = ULMK_CAP_SPAWN;
+	tid = target->tid;
+	EXPECT((int32_t)ulmk_kern_cap_grant(tid, ULMK_CAP_IRQ) == ULMK_EPERM);
+	EXPECT((int32_t)ulmk_kern_cap_grant(tid, ULMK_CAP_SPAWN | (1u << 16)) ==
+	       ULMK_EPERM);
+	EXPECT(!target->cap_flags);
+	EXPECT(ulmk_kern_cap_grant(tid, ULMK_CAP_SPAWN) == ULMK_OK);
+	EXPECT(target->cap_flags == ULMK_CAP_SPAWN && !target->resource_mask);
 }
 
 static void test_kill_valid(void)
@@ -538,6 +640,8 @@ int main(void)
 	RUN(test_init_null_entry);
 	RUN(test_init_zero_stack_size);
 	RUN(test_spawn_null_attr);
+	RUN(test_root_delegation);
+	RUN(test_cap_grant_bounds);
 	RUN(test_kill_valid);
 	RUN(test_init_stack_pinned);
 	RUN(test_kill_invalid_tid);

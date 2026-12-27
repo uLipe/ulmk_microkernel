@@ -353,6 +353,10 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	attr.cpu        = 0u;
 	ulmk_thread_init(&root_thread_g, &attr, root_stack_g);
 	root_thread_g.cap_flags = ULMK_CAP_ALL;
+#if ULMK_CONFIG_BOARD_RESOURCES
+	/* Snapshot the boot probe result before any userspace thread runs. */
+	root_thread_g.resource_mask = info->resource_mask;
+#endif
 	ulmk_sched_enqueue(&root_thread_g);
 
 #ifdef ULMK_CSA_CTX_EARLY_TEST

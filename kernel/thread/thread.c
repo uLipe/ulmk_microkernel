@@ -103,6 +103,7 @@ int ulmk_thread_init(ulmk_thread_t *th, const ulmk_thread_attr_t *attr, void *st
 	th->wcet_out          = NULL;
 
 	th->cap_flags = (attr->privilege == ULMK_PRIV_KERNEL) ? ULMK_CAP_ALL : 0u;
+	th->resource_mask = 0u;
 	ulmk_area_set_init(&th->areas);
 
 	th->stack_region = (ulmk_arch_region_t){ 0 };
@@ -289,26 +290,41 @@ static void *stack_alloc(size_t *size)
  * areas from the creator, and enqueue.  Returns the new TID or
  * ULMK_TID_INVALID.  The TCB is its own block so no user window covers it.
  */
-uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
+uint32_t ulmk_kern_thread_spawn(uintptr_t attr_ptr)
 {
-	const ulmk_thread_attr_t *uattr =
-		(const ulmk_thread_attr_t *)(uintptr_t)attr_ptr;
+	const volatile ulmk_thread_attr_t *uattr =
+		(const volatile ulmk_thread_attr_t *)attr_ptr;
 	ulmk_thread_t *cur = ulmk_sched_current();
 	ulmk_thread_attr_t attr;
 	ulmk_thread_t *th;
 	void          *stack;
 	int            ret;
 
-	if (!cur || !uattr || !uattr->entry || uattr->stack_size == 0)
+	if (!cur || !uattr) {
 		return (uint32_t)ULMK_TID_INVALID;
-	if (uattr->privilege > cur->privilege)
+	}
+	/* Validate the same snapshot used to build the child's context. */
+	attr = *uattr;
+	if (!attr.entry || !attr.stack_size ||
+	    (unsigned int)attr.privilege > ULMK_PRIV_DRIVER ||
+	    attr.privilege > cur->privilege) {
 		return (uint32_t)ULMK_TID_INVALID;
+	}
+	if (attr.resource_mask & ~cur->resource_mask) {
+		return (uint32_t)ULMK_TID_INVALID;
+	}
+	if (attr.caps == ULMK_CAP_NONE) {
+		if (attr.resource_mask) {
+			return (uint32_t)ULMK_TID_INVALID;
+		}
+	} else if (attr.caps & ~ULMK_CAP_ALL) {
+		return (uint32_t)ULMK_TID_INVALID;
+	}
 
 	/*
 	 * Grow the requested stack by the arch kernel-stack reserve so the full
 	 * user stack survives the per-thread carve (see ULMK_ARCH_KSTACK_SIZE).
 	 */
-	attr = *uattr;
 #if !ULMK_CONFIG_ENABLE_SMP
 	/*
 	 * UP builds have a single RQ.  Absorb affinity quietly so apps that
@@ -339,11 +355,12 @@ uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
 	}
 	th->stack_alloc = stack;
 
-	if (attr.caps == ULMK_CAP_INHERIT) {
-		th->cap_flags = cur->cap_flags;
+	th->cap_flags = attr.caps == ULMK_CAP_INHERIT ? cur->cap_flags :
+			cur->cap_flags & attr.caps;
+	th->resource_mask = attr.resource_mask;
+	if (attr.caps == ULMK_CAP_INHERIT && !attr.resource_mask) {
+		th->resource_mask = cur->resource_mask;
 		ret = ulmk_mem_thread_inherit(th, cur);
-	} else {
-		th->cap_flags = cur->cap_flags & (uint8_t)attr.caps;
 	}
 	if (ret != ULMK_OK) {
 		ulmk_arch_ctx_free(&th->ctx);
@@ -508,8 +525,9 @@ uint32_t ulmk_kern_cap_grant(uint32_t target_tid, uint32_t caps)
 	if (!cur || !target)
 		return (uint32_t)(int32_t)ULMK_ESRCH;
 
-	if ((cur->cap_flags & (uint8_t)caps) != (uint8_t)caps)
+	if (caps & ~(uint32_t)cur->cap_flags) {
 		return (uint32_t)(int32_t)ULMK_EPERM;
+	}
 
 	target->cap_flags |= (uint8_t)caps;
 	return (uint32_t)ULMK_OK;

@@ -107,6 +107,7 @@ typedef struct ulmk_thread {
 	 * Capability bitmask — which privileged operations this thread may invoke.
 	 */
 	uint8_t           cap_flags;
+	uint64_t          resource_mask; /* chip capabilities fixed at creation */
 	/*
 	 * Per-thread WCET pause state (ULMK_CONFIG_SYSCALL_WCET).  Lives on the
 	 * TCB so a context switch to another thread's syscall cannot clobber it.

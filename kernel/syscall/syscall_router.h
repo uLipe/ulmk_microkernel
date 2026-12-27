@@ -83,7 +83,7 @@ uint32_t ulmk_kern_irq_disable(uint32_t srpn);
 uint32_t ulmk_kern_irq_ack(uint32_t srpn);
 
 /* Thread management (requires ULMK_PRIV_DRIVER) */
-uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr);
+uint32_t ulmk_kern_thread_spawn(uintptr_t attr_ptr);
 uint32_t ulmk_kern_thread_kill(uint32_t tid);
 uint32_t ulmk_kern_thread_suspend(uint32_t tid);
 uint32_t ulmk_kern_thread_resume(uint32_t tid);

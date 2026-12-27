@@ -32,7 +32,7 @@ typedef int32_t ulmk_notif_t;
 #define ULMK_CAP_SPAWN		(1u << 0)
 #define ULMK_CAP_IRQ		(1u << 2)
 #define ULMK_CAP_MAP_PERIPH	(1u << 3)
-#define ULMK_CAP_ALL		0xFFu
+#define ULMK_CAP_ALL		0x7Fu
 
 /* Memory permissions */
 #define ULMK_PERM_READ	(1u << 0)
@@ -63,6 +63,7 @@ typedef struct {
 	ulmk_privilege_t	 privilege;
 	uint32_t	 caps;
 	uint8_t		 cpu;
+	uint64_t	 resource_mask;
 } ulmk_thread_attr_t;
 
 #endif /* ULMK_MICROKERNEL_H */
