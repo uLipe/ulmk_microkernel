@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+
+/ {
+	compatible = "arm,mps2-an500";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	code@0 {
+		ulmk,name = "KERNEL_FLASH";
+		reg = <0 0x80000>;
+	};
+	data@20000000 {
+		ulmk,name = "KERNEL_RAM";
+		reg = <0x20000000 0x100000>;
+	};
+	memory@20100000 {
+		device_type = "memory";
+		ulmk,name = "SHARED_RAM";
+		ulmk,id = <0>;
+		ulmk,kind = "ram";
+		reg = <0x20100000 0x40000>;
+	};
+	soc@40000000 {
+		ulmk,name = "PERIPH";
+		reg = <0x40000000 0x10000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		serial@40004000 {
+			ulmk,name = "CONSOLE";
+			ulmk,id = <1>;
+			ulmk,kind = "mmio";
+			reg = <0x40004000 0x1000>;
+		};
+		timer@40000000 {
+			ulmk,name = "TIMER";
+			ulmk,id = <2>;
+			ulmk,kind = "mmio";
+			reg = <0x40000000 0x1000>;
+		};
+	};
+};

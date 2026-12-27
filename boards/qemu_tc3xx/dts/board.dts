@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+
+/ {
+	compatible = "infineon,tc397b";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	flash@80000000 {
+		ulmk,name = "KERNEL_FLASH";
+		reg = <0x80000000 0x200000>;
+	};
+	dspr@70000000 {
+		ulmk,name = "KERNEL_RAM";
+		reg = <0x70000000 0x3c000>;
+	};
+	memory@90040000 {
+		device_type = "memory";
+		ulmk,name = "SHARED_RAM";
+		ulmk,id = <0>;
+		ulmk,kind = "ram";
+		reg = <0x90040000 0x40000>;
+	};
+	/* Separate DPR granules: printing does not grant simulator exit. */
+	console@bf000020 {
+		ulmk,name = "CONSOLE";
+		ulmk,id = <1>;
+		ulmk,kind = "mmio";
+		reg = <0xbf000020 0x8>;
+	};
+	finisher@bf000028 {
+		ulmk,name = "FINISHER";
+		ulmk,id = <4>;
+		ulmk,kind = "mmio";
+		reg = <0xbf000028 0x8>;
+	};
+	soc@f0000000 {
+		ulmk,name = "PERIPH";
+		reg = <0xf0000000 0x10000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		timer@f0001000 {
+			ulmk,name = "STM0";
+			reg = <0xf0001000 0x200>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			/* TIM0/TIM1 only; CMP0 and tick control stay private. */
+			counter@f0001010 {
+				ulmk,name = "STM0_COUNT";
+				ulmk,id = <2>;
+				ulmk,kind = "mmio";
+				reg = <0xf0001010 0x8>;
+			};
+		};
+		interrupt-controller@f0038000 {
+			ulmk,name = "SRC";
+			reg = <0xf0038000 0x4000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			/* SRC slots 0xc2/0xc3 only; 0xc0 is the kernel tick. */
+			trigger@f0038308 {
+				ulmk,name = "IRQ_TRIGGER";
+				ulmk,id = <3>;
+				ulmk,kind = "mmio";
+				reg = <0xf0038308 0x8>;
+			};
+		};
+	};
+};

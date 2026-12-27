@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+
+/ {
+	compatible = "arm,mps2-an505";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	/* Secure aliases of SSRAM0 and SSRAM1. */
+	code@10000000 {
+		ulmk,name = "KERNEL_FLASH";
+		reg = <0x10000000 0x80000>;
+	};
+	data@38000000 {
+		ulmk,name = "KERNEL_RAM";
+		reg = <0x38000000 0x100000>;
+	};
+	memory@38100000 {
+		device_type = "memory";
+		ulmk,name = "SHARED_RAM";
+		ulmk,id = <0>;
+		ulmk,kind = "ram";
+		reg = <0x38100000 0x40000>;
+	};
+	soc@50000000 {
+		ulmk,name = "PERIPH";
+		reg = <0x50000000 0x10000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		serial@50200000 {
+			ulmk,name = "CONSOLE";
+			ulmk,id = <1>;
+			ulmk,kind = "mmio";
+			reg = <0x50200000 0x1000>;
+		};
+		timer@50000000 {
+			ulmk,name = "TIMER";
+			ulmk,id = <2>;
+			ulmk,kind = "mmio";
+			reg = <0x50000000 0x1000>;
+		};
+		security-controller@50080000 {
+			ulmk,name = "SPCTRL";
+			reg = <0x50080000 0x1000>;
+		};
+	};
+};

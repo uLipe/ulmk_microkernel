@@ -7,16 +7,12 @@
 
 #include <stdint.h>
 #include <kernel/include/ulmk_printk.h>
-#include <board_config.h>
-
-#define VIRT_BASE        ULMK_BOARD_VIRT_CONSOLE_BASE
-#define VIRT_PUTCHAR_OFF 0x20U
-#define VIRT_EXIT_OFF    0x28U
+#include <ulmk/resources.h>
 
 void ulmk_printk_char_out(char c)
 {
 	volatile uint32_t *reg =
-		(volatile uint32_t *)(VIRT_BASE + VIRT_PUTCHAR_OFF);
+		(volatile uint32_t *)(uintptr_t)ULMK_DT_CONSOLE_BASE;
 
 	*reg = (uint32_t)(uint8_t)c;
 }
@@ -24,7 +20,7 @@ void ulmk_printk_char_out(char c)
 __attribute__((noreturn)) void ulmk_sim_exit(int code)
 {
 	volatile uint32_t *reg =
-		(volatile uint32_t *)(VIRT_BASE + VIRT_EXIT_OFF);
+		(volatile uint32_t *)(uintptr_t)ULMK_DT_FINISHER_BASE;
 
 	*reg = (uint32_t)code;
 	for (;;)

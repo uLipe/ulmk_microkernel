@@ -9,12 +9,7 @@
  *   ssram-2  0x28200000  2 MB  -> Secure 0x38200000  (unused)
  * There is no usable RAM at 0x20000000, so data lives in ssram-1.
  */
-MEMORY {
-	KERNEL_FLASH  (rx)  : ORIGIN = 0x10000000, LENGTH = 512K
-	KERNEL_RAM    (rwx) : ORIGIN = 0x38000000, LENGTH = 1024K
-	SHARED_RAM    (rwx) : ORIGIN = 0x38100000, LENGTH = 256K
-	PERIPH        (rw)  : ORIGIN = 0x50000000, LENGTH = 256M
-}
+/* MEMORY is generated from dts/board.dts. */
 
 ULMK_KERNEL_STACK_SIZE = 0x1000;
 ULMK_ISR_STACK_SIZE    = 0x0800;

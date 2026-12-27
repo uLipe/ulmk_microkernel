@@ -5,9 +5,10 @@
 #define BOARD_CONSOLE_H
 
 #include <ulmk/microkernel.h>
+#include <ulmk/resources.h>
 
-#define BOARD_CONSOLE_UART_BASE		0x10000000u
-#define BOARD_CONSOLE_UART_MAP_SIZE	0x100u
+#define BOARD_CONSOLE_UART_BASE		ULMK_DT_CONSOLE_BASE
+#define BOARD_CONSOLE_UART_MAP_SIZE	ULMK_DT_CONSOLE_SIZE
 
 ulmk_tid_t board_console_start(const ulmk_boot_info_t *info);
 void       board_console_putc(char c);
