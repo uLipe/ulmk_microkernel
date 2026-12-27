@@ -19,41 +19,51 @@
 #define BITMAP_WORDS	8u		/* 8 × 32 = 256 priority levels */
 
 struct cpu_rq {
+	uint32_t   nonempty;
 	uint32_t   bitmap[BITMAP_WORDS];
 	sys_dlist_t level[256];
 };
 
 static struct cpu_rq rq[ULMK_NR_CPUS];
 
-static uint8_t bitmap_first_set(const struct cpu_rq *q)
+/* Most significant bit first: one CLZ per level, even for idle. */
+static inline __attribute__((always_inline))
+uint8_t bitmap_first_set(const struct cpu_rq *q)
 {
 	uint32_t i;
-	uint32_t w;
 
-	for (i = 0u; i < BITMAP_WORDS; i++) {
-		w = q->bitmap[i];
-		if (w) {
-			return (uint8_t)(i * 32u +
-					 31u - ulmk_arch_cpu_clz(w & (uint32_t)(-(int32_t)w)));
-		}
+	if (!q->nonempty) {
+		return 255u;
 	}
-	return 255u;
+	i = ulmk_arch_cpu_clz(q->nonempty);
+	return (uint8_t)(i * 32u + ulmk_arch_cpu_clz(q->bitmap[i]));
 }
 
-static void bitmap_set(struct cpu_rq *q, uint8_t prio)
+static inline __attribute__((always_inline))
+void bitmap_set(struct cpu_rq *q, uint8_t prio)
 {
-	q->bitmap[prio >> 5u] |= (1u << (prio & 31u));
+	uint32_t i = prio >> 5u;
+
+	q->bitmap[i] |= 0x80000000u >> (prio & 31u);
+	q->nonempty |= 0x80000000u >> i;
 }
 
-static void bitmap_clear(struct cpu_rq *q, uint8_t prio)
+static inline __attribute__((always_inline))
+void bitmap_clear(struct cpu_rq *q, uint8_t prio)
 {
-	q->bitmap[prio >> 5u] &= ~(1u << (prio & 31u));
+	uint32_t i = prio >> 5u;
+
+	q->bitmap[i] &= ~(0x80000000u >> (prio & 31u));
+	if (!q->bitmap[i]) {
+		q->nonempty &= ~(0x80000000u >> i);
+	}
 }
 
 static struct cpu_rq *rq_of_cpu(uint8_t cpu)
 {
-	if (cpu >= (uint8_t)ULMK_NR_CPUS)
+	if (cpu >= (uint8_t)ULMK_NR_CPUS) {
 		cpu = 0u;
+	}
 	return &rq[cpu];
 }
 
@@ -63,6 +73,7 @@ static void bitmap_rt_init(void)
 	uint32_t i;
 
 	for (c = 0u; c < (uint32_t)ULMK_NR_CPUS; c++) {
+		rq[c].nonempty = 0u;
 		for (i = 0u; i < BITMAP_WORDS; i++)
 			rq[c].bitmap[i] = 0u;
 		for (i = 0u; i < 256u; i++)
