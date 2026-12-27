@@ -914,6 +914,9 @@ SILICON_UP_ONLY = {
 # would measure host scheduling noise; icount makes it count instructions.
 SILICON_QEMU_EXTRA = {
     "silicon_wcet": "-icount shift=0",
+    # The 1 ms sleep check has a 5 ms upper bound. Host descheduling
+    # must not advance mtime while the guest cannot take an interrupt.
+    "silicon_stress": "-icount shift=0",
 }
 # Cases that need board hardware a QEMU machine does not model.
 SILICON_QEMU_SKIP = {
