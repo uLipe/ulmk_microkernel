@@ -18,8 +18,15 @@
  */
 
 #include <stdint.h>
+#include <ulmk/config.h>
 #include <ulmk/microkernel.h>
 #include <ulmk_arch.h>
+
+#if ULMK_CONFIG_BOARD_RESOURCES
+#include <ulmk/board.h>
+
+extern const ulmk_boot_resource_t ulmk_board_resources[];
+#endif
 
 /* Linker-provided section boundaries (arch-independent, Layer-1 fragments). */
 extern uint32_t __ulmk_kernel_data_load[];
@@ -50,12 +57,13 @@ static void zero_words(uint32_t *dst, const uint32_t *end)
  */
 void ulmk_kern_start(void)
 {
-	ulmk_boot_info_t boot_info = {0};
+	/* The root must be able to read this without mapping the kernel stack. */
+	static ulmk_boot_info_t boot_info __attribute__((section(".user_bss")));
 
 	/*
 	 * Board hook runs first, before .data copy — it may only touch raw
 	 * hardware (PLL, wait states, external RAM); no kernel API, no
-	 * initialized globals.  Weak no-op when the board provides none.
+	 * initialized globals.
 	 */
 	ulmk_board_init();
 
@@ -67,9 +75,13 @@ void ulmk_kern_start(void)
 		   __ulmk_user_data_load);
 	zero_words(_ulmk_user_data_end, _ulmk_user_pool_start);
 
-	/* Arch fills boot_info (memory map, tick rate, CSA pool), then hands
-	 * the platform-independent kernel the description of the machine. */
 	ulmk_arch_init(&boot_info);
+#if ULMK_CONFIG_BOARD_RESOURCES
+	/* The legacy RAM span includes the kernel allocator, not free RAM. */
+	boot_info.mem_count = 0u;
+	boot_info.resources = ulmk_board_resources;
+	boot_info.resource_mask = ulmk_board_resource_mask();
+#endif
 	ulmk_kern_main(&boot_info);
 
 	for (;;) {

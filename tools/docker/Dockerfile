@@ -165,5 +165,9 @@ RUN set -e && \
     wget -q "${BASE}/unity_internals.h"  -O /opt/unity/unity_internals.h && \
     echo "Unity ${UNITY_VERSION} installed at /opt/unity"
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        device-tree-compiler python3-libfdt \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace
 CMD ["/bin/bash"]

@@ -64,6 +64,10 @@ function(_ulmk_finalize_build kernel_target chip_dir)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
     set(generated_ld "${CMAKE_BINARY_DIR}/generated/ulmk.ld")
+    set(resource_args "")
+    if(DEFINED ULMK_RESOURCE_LD)
+        list(APPEND resource_args "--resources" "${ULMK_RESOURCE_LD}")
+    endif()
 
     # Build argument lists for generate_ld.py
     set(app_args "")
@@ -94,12 +98,18 @@ function(_ulmk_finalize_build kernel_target chip_dir)
                 "--snippets"   "${CMAKE_SOURCE_DIR}/linker/snippets"
                 "--output"     "${generated_ld}"
                 "--page-align" "${ULMK_ARCH_PAGE_ALIGN}"
+                ${resource_args}
                 ${app_args}
                 ${comp_args}
                 ${domain_args}
         DEPENDS
             "${chip_dir}/memory.ld"
-            COMMENT "Generating linker script ${generated_ld}"
+            "${CMAKE_SOURCE_DIR}/cmake/generate_ld.py"
+            "${CMAKE_SOURCE_DIR}/linker/kernel/user_ram_start.ld.in"
+            "${CMAKE_SOURCE_DIR}/linker/kernel/user_runtime.ld.in"
+            ${ULMK_RESOURCE_LD}
+        VERBATIM
+        COMMENT "Generating linker script ${generated_ld}"
     )
 
     add_custom_target(ulmk_linker_script DEPENDS "${generated_ld}")
@@ -111,6 +121,7 @@ function(_ulmk_finalize_build kernel_target chip_dir)
         "-Wl,-Map=${CMAKE_BINARY_DIR}/ulmk.map")
 
     add_dependencies("${kernel_target}" ulmk_linker_script)
+    set_property(TARGET "${kernel_target}" APPEND PROPERTY LINK_DEPENDS "${generated_ld}")
 
     # Link every registered component library into the final executable.
     # SDK mode only builds them (shipped separately); the stub validation ELF

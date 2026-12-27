@@ -161,6 +161,9 @@ fi
 
 # Public microkernel API headers.
 cp "$WORKSPACE"/include/ulmk/*.h "$OUT_DIR/include/ulmk/"
+if [ -f "$CHIP_DIR/dts/board.dts" ]; then
+	cp "$BUILD_DIR/generated/ulmk/resources.h" "$OUT_DIR/include/ulmk/"
+fi
 
 # Arch-provided public ABI header.  <ulmk/syscall_abi.h> is only a redirector
 # to <ulmk_syscall_abi.h>, which lives in the arch include dir and must ship too

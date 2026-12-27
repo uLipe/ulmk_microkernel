@@ -122,18 +122,60 @@ The chip provides a directory (path passed to `generate_ld.py --chip-dir`) with:
 
 **Required file: `memory.ld`**
 
-Must define the `MEMORY {}` block with these abstract region names:
+For boards with `dts/board.dts` (all CI boards as of 1.0.0 development),
+`memory.ld` contains only linker variables and flags. CMake generates the
+`MEMORY {}` block from the DTS before assembling the script. Legacy boards
+without that file still define `MEMORY {}` in `memory.ld`.
 
 | Region name | Attrs | Required | Purpose |
 |-------------|-------|----------|---------|
 | `KERNEL_FLASH` | `rx` | yes | Cached/executable flash for code |
 | `KERNEL_RAM` | `rwx` | yes | Primary data RAM (data, bss, stacks, domains) |
-| `SHARED_RAM` | `rwx` | yes | RAM shared across cores; IPC buffers |
+| `SHARED_RAM` | `rw` | yes | RAM shared across cores; IPC buffers |
 | `PERIPH` | `rw` | yes | Peripheral SFR space (no execute) |
-| `KERNEL_FLASH_NC` | `rx` | only if `HAVE_BMHD = 1` | Non-cached flash alias for boot header |
+| `KERNEL_FLASH_NC` | `rx` | only if `HAVE_BMHD = 1` | Load alias for boot header (historical name) |
+| `KERNEL_RAM_CPU1`, `KERNEL_RAM_CPU2` | `rwx` | with corresponding `HAVE_CSA_CPU*` | Per-core CSA and stack reservations |
 | `KERNEL_RAM_AUX` | `rwx` | no | Secondary core RAM (multi-core only) |
 
-Must also define these linker variables:
+**DTS resource contract**
+
+See `boards/qemu_riscv_virt/dts/board.dts` for a complete example.
+`tools/gen_resources.py` runs `dtc` at configure time and reads the intermediate
+DTB with `python3-libfdt`. Rebuild older dev images with
+`python3 tools/dev.py --rebuild`. No DTB or parser is linked into the firmware.
+The generator emits
+`resources.ld`, a read-only table in `resources.c`, and the SDK header
+`ulmk/resources.h`. Declare includes outside the board's `dts/` directory in
+`ULMK_DTS_DEPENDS` in `board.cmake`.
+
+- A node with `ulmk,name = "CONSOLE"` provides `ULMK_DT_CONSOLE_BASE` and
+  `ULMK_DT_CONSOLE_SIZE`. In addition to the four required banks, the DTS
+  generator recognizes `KERNEL_FLASH_NC`, `KERNEL_RAM_CPU1` and `KERNEL_RAM_CPU2`.
+  All of these kernel ranges are excluded from exports. Use `/memreserve/`
+  for alternate aliases of exported memory so a block is only published once.
+- Use one 32-bit `reg = <base size>` pair per physical block. Buses must use
+  one address cell, one size cell and explicit identity `ranges;`. Disabled
+  subtrees are ignored. Do not use device addresses on I2C/SPI as MMIO.
+- Only nodes with **both** `ulmk,id = <N>` (stable, unique, 0–63) and
+  `ulmk,kind` (`"ram"`, `"tcm"`, `"sdram"` or `"mmio"`) appear in the root
+  inventory. Exports must be word-aligned and cannot overlap another export,
+  a kernel bank, `/memreserve/` or a fixed `/reserved-memory` child. `PERIPH`
+  is a linker aperture, not an export.
+- Mark resources that depend on early initialization with `ulmk,requires-probe;`.
+  The BSP must then implement `uint64_t ulmk_board_ready_resources(void)` and
+  return the bits confirmed during `ulmk_board_init()`. The kernel ignores
+  bits outside the probe mask. A failed probe removes the resource from the
+  inventory, not from the static table in flash.
+- The root uses `ulmk_boot_resource(info, ULMK_RESOURCE_ID_CONSOLE)` for
+  constant-time lookup. `NULL` means absent. The old `mem_count` is zero on
+  DTS boards: the kernel pool is not available to user allocators. The kernel
+  saves the post-probe ID mask in the root TCB before entering userspace.
+  Reading a descriptor does not map it. Physical mappings require a delegated
+  ID and the matching operation flag. Both ends must align to the port's
+  mapping granule: 8 bytes for TriCore and RV32 PMP, 32 bytes for Cortex-M,
+  4 KiB for Sv32. A mapping never rounds out to include a neighbouring device.
+
+`memory.ld` must define these linker variables:
 
 ```ld
 ULMK_MPU_ALIGN         = <value>;   /* MPU region boundary alignment */
@@ -141,6 +183,13 @@ ULMK_KERNEL_STACK_SIZE = <value>;   /* kernel supervisor stack, bytes */
 ULMK_ISR_STACK_SIZE    = <value>;   /* ISR stack (ISP), bytes */
 ULMK_CSA_POOL_SIZE     = <value>;   /* CSA pool size, bytes (only if HAVE_CSA) */
 ```
+
+For protection units with eight subregions, `ULMK_USER_TEXT_ALIGN` selects
+the power-of-two start alignment. Smaller images round the end to a subregion
+of their covering window. Larger ones round it to the start alignment and
+must fit a single aligned window eight times that size. For example, with
+2 MiB of flash and 256 KiB alignment, a kernel in the first 256 KiB leaves
+up to seven subregions for user text. The first stays outside the user map.
 
 And optionally activate arch fragments via feature flags:
 

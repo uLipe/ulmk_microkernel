@@ -99,6 +99,19 @@ typedef struct {
 
 #define ULMK_BOOT_MAX_MEM_REGIONS	4
 
+/* Stable IDs are assigned by the board, not by device-tree traversal order. */
+#define ULMK_RESOURCE_LIMIT	64u
+#define ULMK_RESOURCE_RAM	1u
+#define ULMK_RESOURCE_TCM	2u
+#define ULMK_RESOURCE_SDRAM	3u
+#define ULMK_RESOURCE_MMIO	4u
+
+typedef struct {
+	uintptr_t base;
+	size_t size;
+	uint32_t kind;
+} ulmk_boot_resource_t;
+
 typedef struct {
 	struct {
 		uintptr_t base;
@@ -107,7 +120,20 @@ typedef struct {
 	uint32_t  mem_count;
 	uintptr_t csa_pool_base;
 	size_t    csa_pool_size;
+	const ulmk_boot_resource_t *resources;
+	uint64_t resource_mask;
 } ulmk_boot_info_t;
+
+/* A descriptor identifies a resource; it is not a capability or a mapping. */
+static inline const ulmk_boot_resource_t *
+ulmk_boot_resource(const ulmk_boot_info_t *info, uint32_t id)
+{
+	if (!info || !info->resources || id >= ULMK_RESOURCE_LIMIT ||
+	    !(info->resource_mask & (UINT64_C(1) << id))) {
+		return NULL;
+	}
+	return &info->resources[id];
+}
 
 /* =========================================================================
  * Memory domain descriptor — placed in .domain_table by ULMK_DEFINE_DOMAIN

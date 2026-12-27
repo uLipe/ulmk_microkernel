@@ -5,22 +5,25 @@
  * .kernel_text or .comp_*_text.  _ulmk_user_text_start is assigned
  * by generate_ld.py immediately before the first component snippet.
  *
- * ULMK_USER_TEXT_ALIGN (optional, chip memory.ld): same contract as
- * ULMK_USER_RAM_ALIGN, for the user text range.
+ * ULMK_USER_TEXT_ALIGN (optional, chip memory.ld): power-of-two start
+ * alignment. Larger images use it as the subregion size, provided both
+ * ends still fit one aligned eight-subregion window.
  *
  * ULMK_USER_PAGE_ALIGN (generate_ld.py, MMU builds): both bounds on a page.
  */
 
     .user_runtime : ALIGN(32) {
         *(.text .text.* .rodata .rodata.*)
-        . = ALIGN(ULMK_USER_TEXT_ALIGN ?
-                  MAX(256, (1 << LOG2CEIL(ABSOLUTE(.) - _ulmk_user_text_start)) / 8) :
-                  32);
+        . = ALIGN(!ULMK_USER_TEXT_ALIGN ? 32 :
+                  (ABSOLUTE(.) - _ulmk_user_text_start > ULMK_USER_TEXT_ALIGN) ?
+                  ULMK_USER_TEXT_ALIGN :
+                  MAX(256, (1 << LOG2CEIL(ABSOLUTE(.) - _ulmk_user_text_start)) / 8));
         . = ALIGN(ULMK_USER_PAGE_ALIGN ? ULMK_USER_PAGE_ALIGN : 1);
         _ulmk_user_text_end = .;
     } > KERNEL_FLASH
 
     ASSERT(!ULMK_USER_TEXT_ALIGN ||
-           (1 << LOG2CEIL(_ulmk_user_text_end - _ulmk_user_text_start)) <=
-           ULMK_USER_TEXT_ALIGN,
-           "user text outgrew ULMK_USER_TEXT_ALIGN: raise it in memory.ld")
+           ((ULMK_USER_TEXT_ALIGN & (ULMK_USER_TEXT_ALIGN - 1)) == 0 &&
+            _ulmk_user_text_end <= ALIGN(_ulmk_user_text_start + 1,
+                                         8 * MAX(1, ULMK_USER_TEXT_ALIGN))),
+           "user text crosses a protection window: check ULMK_USER_TEXT_ALIGN in memory.ld")

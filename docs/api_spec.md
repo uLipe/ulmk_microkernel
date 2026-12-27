@@ -122,6 +122,8 @@ typedef struct {
     uint32_t  mem_count;
     uintptr_t csa_pool_base;
     size_t    csa_pool_size;
+    const ulmk_boot_resource_t *resources;
+    uint64_t resource_mask;
 } ulmk_boot_info_t;
 ```
 

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 # -DULMK_CHIP_DIR on the cmake command line (see tools/dev.py).
 
 project(ulmk
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Minimal capability-based microkernel"
     LANGUAGES C ASM)
 
@@ -70,6 +70,8 @@ endif()
 
 find_program(ULMK_PYTHON NAMES python3 python REQUIRED)
 
+include(cmake/resources.cmake)
+
 execute_process(
     COMMAND "${ULMK_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_config.py"
         --out-dir "${CMAKE_BINARY_DIR}/generated"
@@ -84,6 +86,7 @@ execute_process(
         --set "ULMK_CONFIG_BOARD_IRQ_CTRL=${ULMK_CONFIG_BOARD_IRQ_CTRL}"
         --set "ULMK_CONFIG_BOARD_IRQ_CLAIM=${ULMK_CONFIG_BOARD_IRQ_CLAIM}"
         --set "ULMK_CONFIG_BOARD_PMP_EXTRA=${ULMK_CONFIG_BOARD_PMP_EXTRA}"
+        --set "ULMK_CONFIG_BOARD_RESOURCES=${ULMK_CONFIG_BOARD_RESOURCES}"
         --set "ULMK_CONFIG_SIM_EXIT=${ULMK_CONFIG_SIM_EXIT}"
         --set "ULMK_CONFIG_FPU=${ULMK_CONFIG_FPU}"
         --set "ULMK_CONFIG_MMU=${ULMK_CONFIG_MMU}"

@@ -38,6 +38,23 @@
 #include <ulmk/config.h>
 #include <arch_config.h>
 
+#if ULMK_CONFIG_BOARD_RESOURCES
+#include <ulmk/resources.h>
+#if ULMK_RESOURCE_PROBE_MASK
+/* Report successful early probes; only DTS-marked bits are consulted. */
+uint64_t ulmk_board_ready_resources(void);
+#endif
+
+static inline uint64_t ulmk_board_resource_mask(void)
+{
+#if ULMK_RESOURCE_PROBE_MASK
+	return ULMK_RESOURCE_MASK & (~ULMK_RESOURCE_PROBE_MASK | ulmk_board_ready_resources());
+#else
+	return ULMK_RESOURCE_MASK;
+#endif
+}
+#endif
+
 #if ULMK_CONFIG_BOARD_IRQ_CTRL
 /*
  * Connect @srpn to the upstream source the board assigned to it.  Called from
