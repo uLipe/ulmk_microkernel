@@ -298,12 +298,7 @@ void _ulmk_trap_dispatch(struct riscv_trap_frame *frame)
 		return;
 	}
 
-	/*
-	 * U-mode fetch of kernel text may raise INST_FAULT (PMP deny) or,
-	 * when a NAPOT user RX window overlaps and the first insn is a
-	 * privileged CSR (-O1+), ILLEGAL_INST.  Userspace load/store/fetch
-	 * faults are recoverable (kill thread).  M-mode faults panic.
-	 */
+	/* Only U-mode protection faults may install a lazy window. */
 	mstatus = frame->regs[TF_MSTATUS / 4u];
 	access = mcause_to_access(code);
 	if (((mstatus >> MSTATUS_MPP_SHIFT) & 3u) == 0u && access) {

@@ -20,6 +20,25 @@
 #define PMP_A_TOR	0x08u
 #define PMP_A_NAPOT	0x18u
 
+/*
+ * Harts with paging may cache PMP checks even in Bare mode. The supported
+ * S-mode harts implement Sv32; a Bare-only S-mode port must opt out.
+ */
+static void pmp_sync(void)
+{
+#ifndef ULMK_BOARD_HAVE_SV32
+	uint32_t misa;
+
+	__asm__ volatile("csrr %0, misa" : "=r"(misa));
+	if (!(misa & (1u << 18))) {
+		return;
+	}
+#endif
+#if !defined(ULMK_BOARD_HAVE_SV32) || ULMK_BOARD_HAVE_SV32
+	__asm__ volatile("sfence.vma zero, zero" ::: "memory");
+#endif
+}
+
 static inline uint32_t read_pmpcfg0(void)
 {
 	uint32_t val;
@@ -173,72 +192,43 @@ static void pmp_clear_all(void)
 	}
 }
 
-static uintptr_t napot_round_size(uintptr_t size)
+static bool napot_valid(uintptr_t base, uintptr_t size)
 {
-	uintptr_t s = 8u;
-
-	if (size <= 8u)
-		return 8u;
-	while (s < size)
-		s <<= 1u;
-	return s;
+	return size >= 8u && !(size & (size - 1u)) && !(base & (size - 1u));
 }
 
-static void pmp_set_napot(uint8_t idx, uintptr_t base, uintptr_t size, uint8_t perm)
+static uint32_t napot_addr(uintptr_t base, uintptr_t size)
 {
-	uintptr_t napot;
-	uintptr_t hi;
-	uintptr_t aligned;
-	uint32_t  addr;
+	/* The low log2(size/8) bits, not log2(size/4), encode the size. */
+	return pmp_addr_encode(base) | ((uint32_t)(size >> 3u) - 1u);
+}
 
-	if (idx >= 16u || size == 0u)
-		return;
-	if (ULMK_ARCH_PMP_NUM != 0u && idx >= ULMK_ARCH_PMP_NUM)
-		return;
+static uint32_t pmp_read_addr(uint8_t idx);
 
-	hi = base + size;
-	napot = napot_round_size(size);
-	/*
-	 * Aligning base down can push the top of the NAPOT window below
-	 * @p hi — grow until [aligned, aligned+napot) covers the range.
-	 */
-	for (;;) {
-		aligned = base & ~(napot - 1u);
-		if (aligned + napot >= hi)
-			break;
-		if (napot >= (uintptr_t)0x80000000u)
-			return;
-		napot <<= 1u;
+static bool pmp_set_napot(uint8_t idx, uintptr_t base, uintptr_t size, uint8_t perm)
+{
+	uint32_t addr;
+
+	if (idx >= 16u || idx >= ULMK_ARCH_PMP_NUM || !napot_valid(base, size)) {
+		return false;
 	}
-	base = aligned;
-	/*
-	 * NAPOT encodes size as a run of low ones: pmpaddr = base/4 with the
-	 * bottom log2(size/8) bits set.  Using size/4 sets one bit too many,
-	 * which doubles the window — and where base/4 already ends in ones the
-	 * two runs merge and the region grows by orders of magnitude.
-	 */
-	addr = pmp_addr_encode(base) | ((uint32_t)(napot >> 3u) - 1u);
+	addr = napot_addr(base, size);
 	pmp_write_cfg(idx, 0u);
 	pmp_write_addr(idx, addr);
 	pmp_write_cfg(idx, perm | PMP_A_NAPOT);
+	/* A coarser hardware granule forces low bits to one in NAPOT mode. */
+	if (pmp_read_addr(idx) != addr) {
+		pmp_write_cfg(idx, 0u);
+		return false;
+	}
+	return true;
 }
 
-/*
- * TOR on slot @p idx: range [lo, hi).  Slot idx-1 holds the low bound
- * (OFF or previous TOR).  For idx==0, low bound is 0.
- */
-static void __attribute__((unused))
-pmp_set_tor(uint8_t idx, uintptr_t lo, uintptr_t hi, uint8_t perm)
+/* The preceding OFF slot supplies the lower bound for [lo, hi). */
+static void pmp_set_tor(uint8_t idx, uintptr_t lo, uintptr_t hi, uint8_t perm)
 {
-	if (idx >= 16u || hi <= lo)
-		return;
-	if (ULMK_ARCH_PMP_NUM != 0u && idx >= ULMK_ARCH_PMP_NUM)
-		return;
-
-	if (idx == 0u) {
-		pmp_write_cfg(0u, 0u);
-		pmp_write_addr(0u, pmp_addr_encode(hi));
-		pmp_write_cfg(0u, perm | PMP_A_TOR);
+	if (!idx || idx >= 16u || idx >= ULMK_ARCH_PMP_NUM || ((lo | hi) & 3u)) {
+		ulmk_kern_trap_panic();
 		return;
 	}
 
@@ -246,22 +236,22 @@ pmp_set_tor(uint8_t idx, uintptr_t lo, uintptr_t hi, uint8_t perm)
 	pmp_write_addr(idx - 1u, pmp_addr_encode(lo));
 	pmp_write_cfg(idx, 0u);
 	pmp_write_addr(idx, pmp_addr_encode(hi));
+	if (pmp_read_addr(idx - 1u) != pmp_addr_encode(lo) ||
+	    pmp_read_addr(idx) != pmp_addr_encode(hi)) {
+		ulmk_kern_trap_panic();
+		return;
+	}
 	pmp_write_cfg(idx, perm | PMP_A_TOR);
 }
 
-/*
- * User RAM is the one window where rounding is not a rounding error: it sits
- * directly above kernel RAM, so a NAPOT window grown downwards to reach a
- * power-of-two boundary hands U-mode read/write over the kernel's own data.
- * Boards whose layout is not naturally aligned spend the slot below
- * ULMK_ARCH_PMP_URAM on a lower bound and describe the range exactly.
- */
 static void pmp_set_uram(uintptr_t lo, uintptr_t hi)
 {
 #if ULMK_ARCH_PMP_URAM_TOR
 	pmp_set_tor(ULMK_ARCH_PMP_URAM, lo, hi, PMP_R | PMP_W);
 #else
-	pmp_set_napot(ULMK_ARCH_PMP_URAM, lo, hi - lo, PMP_R | PMP_W);
+	if (!pmp_set_napot(ULMK_ARCH_PMP_URAM, lo, hi - lo, PMP_R | PMP_W)) {
+		ulmk_kern_trap_panic();
+	}
 #endif
 }
 
@@ -281,12 +271,14 @@ static uint8_t perms_to_pmp(uint32_t perms)
 int ulmk_arch_pmp_set_napot(uint8_t slot, uintptr_t base, size_t size,
 			    uint32_t perms)
 {
-	if (ULMK_ARCH_PMP_NUM == 0u)
+	bool ok;
+
+	if (ULMK_ARCH_PMP_NUM == 0u) {
 		return ULMK_ENOTSUP;
-	if (slot >= ULMK_ARCH_PMP_NUM || size == 0u)
-		return ULMK_EINVAL;
-	pmp_set_napot(slot, base, size, perms_to_pmp(perms));
-	return ULMK_OK;
+	}
+	ok = pmp_set_napot(slot, base, size, perms_to_pmp(perms));
+	pmp_sync();
+	return ok ? ULMK_OK : ULMK_EINVAL;
 }
 
 int ulmk_arch_pmp_map_temp(uintptr_t base, size_t size, uint32_t perms)
@@ -305,7 +297,9 @@ int ulmk_arch_pmp_map_temp(uintptr_t base, size_t size, uint32_t perms)
 	else
 		next = (uint8_t)ULMK_ARCH_PMP_TEMP0;
 
-	pmp_set_napot(next, base, size, perms_to_pmp(perms));
+	if (ulmk_arch_pmp_set_napot(next, base, size, perms) != ULMK_OK) {
+		return -1;
+	}
 	return (int)next;
 }
 
@@ -317,6 +311,7 @@ void ulmk_arch_pmp_unmap_temp(int slot)
 		return;
 	pmp_write_cfg((uint8_t)slot, 0u);
 	pmp_write_addr((uint8_t)slot, 0u);
+	pmp_sync();
 }
 
 /* =========================================================================
@@ -337,11 +332,13 @@ static inline void pmp_board_extra(void)
 /*
  * M-mode is not subject to unlocked PMP entries, so the kernel needs no
  * layout of its own: every entry describes what the current U-mode thread
- * may touch.  Static windows (user text, user .data/.bss, MMIO) and the
+ * may touch.  Static windows (user text, user .data/.bss) and the
  * pinned stack are written on a switch; everything else the thread maps is
  * loaded into the dynamic slots on its first access fault.
  */
 #define PMP_BIT(n)	(1u << (n))
+#define PMP_UTEXT_SLOTS	(PMP_BIT(ULMK_ARCH_PMP_UTEXT) | \
+			 PMP_BIT(ULMK_ARCH_PMP_UTEXT - 1))
 
 #if ULMK_ARCH_PMP_URAM_TOR
 #define PMP_URAM_SLOTS	(PMP_BIT(ULMK_ARCH_PMP_URAM) | \
@@ -350,10 +347,14 @@ static inline void pmp_board_extra(void)
 #define PMP_URAM_SLOTS	PMP_BIT(ULMK_ARCH_PMP_URAM)
 #endif
 
+#if (PMP_UTEXT_SLOTS & PMP_URAM_SLOTS) || \
+	((PMP_UTEXT_SLOTS | PMP_URAM_SLOTS) & ULMK_ARCH_PMP_RESERVED_MASK)
+#error "Static PMP ranges overlap each other or reserved slots"
+#endif
+
 #define PMP_FREE_SLOTS	((uint32_t)(((1ull << ULMK_ARCH_PMP_NUM) - 1u) & \
 			 ~(uint64_t)(ULMK_ARCH_PMP_RESERVED_MASK | \
-				     PMP_BIT(ULMK_ARCH_PMP_UTEXT) | PMP_URAM_SLOTS | \
-				     PMP_BIT(ULMK_ARCH_PMP_MMIO) | \
+				     PMP_UTEXT_SLOTS | PMP_URAM_SLOTS | \
 				     PMP_BIT(ULMK_ARCH_PMP_TEMP0) | \
 				     PMP_BIT(ULMK_ARCH_PMP_TEMP1))))
 
@@ -361,8 +362,6 @@ extern uint8_t _ulmk_user_text_start[];
 extern uint8_t _ulmk_user_text_end[];
 extern uint8_t _ulmk_user_ram_start[];
 extern uint8_t _ulmk_user_pool_start[];
-extern uintptr_t _ulmk_mem_periph_base[];
-extern uintptr_t _ulmk_mem_periph_end[];
 
 /*
  * PMP CSRs are per-hart, and so is the layout they hold.  @pinned is the
@@ -397,25 +396,23 @@ static void pmp_static_user(void)
 
 	lo = (uintptr_t)_ulmk_user_text_start;
 	hi = (uintptr_t)_ulmk_user_text_end;
-	if (hi > lo)
-		pmp_set_napot(ULMK_ARCH_PMP_UTEXT, lo, hi - lo, PMP_R | PMP_X);
+	if (hi > lo) {
+		pmp_set_tor(ULMK_ARCH_PMP_UTEXT, lo, hi, PMP_R | PMP_X);
+	}
 
 	/* The pool above user .data/.bss is kernel heap: areas only. */
 	lo = (uintptr_t)_ulmk_user_ram_start;
 	hi = (uintptr_t)_ulmk_user_pool_start;
-	if (hi > lo)
+	if (hi > lo) {
 		pmp_set_uram(lo, hi);
-
-	lo = (uintptr_t)_ulmk_mem_periph_base;
-	hi = (uintptr_t)_ulmk_mem_periph_end;
-	if (hi > lo)
-		pmp_set_napot(ULMK_ARCH_PMP_MMIO, lo, hi - lo, PMP_R | PMP_W);
+	}
 }
 
 static bool pmp_covered_by_uram(const ulmk_arch_region_t *r)
 {
 	return r->base >= (uintptr_t)_ulmk_user_ram_start &&
-	       r->base + r->size <= (uintptr_t)_ulmk_user_pool_start;
+	       r->base < (uintptr_t)_ulmk_user_pool_start &&
+	       r->size <= (uintptr_t)_ulmk_user_pool_start - r->base;
 }
 
 static void pmp_user_layout(struct pmp_cpu *c,
@@ -429,15 +426,21 @@ static void pmp_user_layout(struct pmp_cpu *c,
 	pmp_static_user();
 
 	for (i = 0u; pinned && i < count && free; i++) {
-		if (pmp_covered_by_uram(&pinned[i]))
+		const ulmk_arch_region_t *r = &pinned[i];
+
+		if (!r->size || pmp_covered_by_uram(r)) {
 			continue;
+		}
 		slot = (uint8_t)__builtin_ctz(free);
 		free &= ~PMP_BIT(slot);
-		pmp_set_napot(slot, pinned[i].base, pinned[i].size,
-			      perms_to_pmp(pinned[i].perms));
+		if (r->type != ULMK_REGION_STACK ||
+		    !pmp_set_napot(slot, r->base, r->size, PMP_R | PMP_W)) {
+			ulmk_kern_trap_panic();
+		}
 	}
 
 	pmp_board_extra();
+	pmp_sync();
 	c->dyn  = free;
 	c->next = 0u;
 }
@@ -448,6 +451,7 @@ void ulmk_arch_mpu_init(void)
 		return;
 	pmp_clear_all();
 	pmp_board_extra();
+	pmp_sync();
 }
 
 void ulmk_arch_mpu_enable(void)
@@ -459,6 +463,7 @@ void ulmk_arch_mpu_disable(void)
 	if (ULMK_ARCH_PMP_NUM == 0u)
 		return;
 	pmp_clear_all();
+	pmp_sync();
 }
 
 void ulmk_arch_mpu_configure(uint8_t prs, const ulmk_arch_region_t *regions,
@@ -478,12 +483,11 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 		return;
 
 	c = pmp_cpu();
-	/*
-	 * A kernel thread cannot see the entries, so leave them in place but
-	 * forget the owner: the next user thread, even the same one, gets a
-	 * fresh layout because its areas may have changed meanwhile.
-	 */
 	if (prs == ULMK_ARCH_PRS_KERNEL) {
+		if (c->dyn) {
+			ulmk_arch_mpu_flush();
+			c->dyn = 0u;
+		}
 		c->pinned = NULL;
 		return;
 	}
@@ -505,15 +509,7 @@ void ulmk_arch_mpu_flush(void)
 	c = pmp_cpu();
 	for (m = c->dyn; m; m &= m - 1u)
 		pmp_off((uint8_t)__builtin_ctz(m));
-}
-
-static bool napot_encode(const ulmk_arch_region_t *w, uint32_t *addr)
-{
-	if (w->size < 8u || (w->size & (w->size - 1u)) ||
-	    (w->base & (w->size - 1u)))
-		return false;
-	*addr = pmp_addr_encode(w->base) | ((uint32_t)(w->size >> 3u) - 1u);
-	return true;
+	pmp_sync();
 }
 
 static uint32_t pmp_read_addr(uint8_t idx)
@@ -551,8 +547,11 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 	uint8_t  slot;
 	uint8_t  i;
 
-	if (ULMK_ARCH_PMP_NUM == 0u || !napot_encode(win, &addr))
+	if (ULMK_ARCH_PMP_NUM == 0u || !(win->perms & ULMK_PERM_READ) ||
+	    (win->perms & ULMK_PERM_EXEC) || !napot_valid(win->base, win->size)) {
 		return false;
+	}
+	addr = napot_addr(win->base, win->size);
 
 	c = pmp_cpu();
 	if (!c->dyn)
@@ -571,10 +570,8 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 	slot = (uint8_t)__builtin_ctz(m);
 	c->next = (uint8_t)((c->next + 1u) % n);
 
-	pmp_write_cfg(slot, 0u);
-	pmp_write_addr(slot, addr);
-	pmp_write_cfg(slot, perms_to_pmp(win->perms) | PMP_A_NAPOT);
-	return true;
+	return ulmk_arch_pmp_set_napot(slot, win->base, win->size,
+				       win->perms) == ULMK_OK;
 }
 
 bool ulmk_arch_mpu_addr_permitted(uintptr_t addr, size_t size, uint32_t perms)
