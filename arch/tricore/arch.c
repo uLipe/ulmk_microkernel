@@ -511,27 +511,20 @@ static void mpu_write_enables(uint8_t prs, uint32_t dpre, uint32_t dpwe,
  * Static DPR/CPR layout (configured once per core at boot):
  *
  *   DPR 0: entire 4 GiB (PRS 0 R+W bypass)
- *   DPR 1: kernel static RAM (PRS 0 only)
- *   DPR 2: user .data/.bss (PRS 1 R+W)
- *   DPR 3: global memory up to the local aliases (PRS 1 R)
- *   DPR 4: peripherals (PRS 1 R+W)
- *   DPR 5: current thread's stack (PRS 1 R+W, reloaded per switch)
- *   DPR 6+: board virt console, then lazy area windows
+ *   DPR 1: user .data/.bss (PRS 1 R+W)
+ *   DPR 2: linked flash (PRS 1 R)
+ *   DPR 3: current thread's stack, or one physical area on four-DPR cores
+ *   Remaining DPRs: lazy windows, including all MMIO
  *
  *   CPR 0: kernel executable flash (PRS 0 X only)
  *   CPR 1: userspace executable flash (PRS 1 X only)
  *
- * The pool (kernel heap) is in no static window: TCBs, stacks and mapped
- * areas are reached only through DPR 5 and the lazy windows.
+ * The four-DPR emulator includes the pool in DPR 1. On silicon the pool
+ * has no static window and only PRS 0 can access the TCBs.
  */
 
-#if ULMK_ARCH_MPU_LAZY
-#if defined(ULMK_BOARD_HAVE_VIRT_CONSOLE) && ULMK_BOARD_HAVE_VIRT_CONSOLE
-#define MPU_CONSOLE_DPR	ULMK_ARCH_MPU_USER_DPR_BASE
-#define MPU_DYN_BASE	(ULMK_ARCH_MPU_USER_DPR_BASE + 1)
-#else
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 #define MPU_DYN_BASE	ULMK_ARCH_MPU_USER_DPR_BASE
-#endif
 #define MPU_DYN_COUNT	(ULMK_ARCH_MPU_NUM_DPR - MPU_DYN_BASE)
 #define MPU_DYN_MASK	(((1u << MPU_DYN_COUNT) - 1u) << MPU_DYN_BASE)
 
@@ -590,23 +583,18 @@ static void mpu_perm_bits(uint32_t perms, uint8_t slot, uint32_t *dpre,
 static void mpu_user_static(uint32_t *dpre, uint32_t *dpwe)
 {
 	extern uint8_t _ulmk_user_ram_start[];
-	extern uint8_t _ulmk_user_pool_start[];
-	extern uint8_t _ulmk_user_pool_end[];
+	extern uint8_t _ulmk_mem_flash_base[];
+	extern uint8_t _ulmk_mem_flash_end[];
 
 	uintptr_t uram_lo = (uintptr_t)_ulmk_user_ram_start;
-#if ULMK_ARCH_MPU_LAZY
-	extern uintptr_t _ulmk_mem_periph_base[];
-	extern uintptr_t _ulmk_mem_periph_end[];
+#if !ULMK_ARCH_MPU_EAGER_PHYS
+	extern uint8_t _ulmk_user_pool_start[];
 
 	uintptr_t uram_hi = (uintptr_t)_ulmk_user_pool_start;
-	uintptr_t mmio_lo = (uintptr_t)_ulmk_mem_periph_base;
-	uintptr_t mmio_hi = (uintptr_t)_ulmk_mem_periph_end;
-
-	(void)_ulmk_user_pool_end;
 #else
-	uintptr_t uram_hi = (uintptr_t)_ulmk_user_pool_end;
+	extern uint8_t _ulmk_user_pool_end[];
 
-	(void)_ulmk_user_pool_start;
+	uintptr_t uram_hi = (uintptr_t)_ulmk_user_pool_end;
 #endif
 
 	*dpre = 0u;
@@ -618,33 +606,10 @@ static void mpu_user_static(uint32_t *dpre, uint32_t *dpwe)
 		*dpwe |= 1u << ULMK_ARCH_MPU_URAM_DPR;
 	}
 
-#if ULMK_ARCH_MPU_LAZY
-	/* .rodata and flash constants; LMU areas come in as lazy windows. */
-	mpu_write_dpr(ULMK_ARCH_MPU_FLASH_DPR, ULMK_BOARD_FLASH_BASE,
-		      ULMK_ARCH_LOCAL_ALIAS_BASE);
+	/* Do not span the other flash alias, LMU or the virtual console. */
+	mpu_write_dpr(ULMK_ARCH_MPU_FLASH_DPR, (uintptr_t)_ulmk_mem_flash_base,
+		      mpu_range_upper((uintptr_t)_ulmk_mem_flash_end));
 	*dpre |= 1u << ULMK_ARCH_MPU_FLASH_DPR;
-
-	/* PERIPH usually ends at 4 GiB, so its end symbol wraps to 0. */
-	mpu_write_dpr(ULMK_ARCH_MPU_MMIO_DPR, (uint32_t)mmio_lo,
-		      mmio_hi > mmio_lo ? mpu_range_upper(mmio_hi) :
-					  0xFFFFFFF8u);
-	*dpre |= 1u << ULMK_ARCH_MPU_MMIO_DPR;
-	*dpwe |= 1u << ULMK_ARCH_MPU_MMIO_DPR;
-
-#ifdef MPU_CONSOLE_DPR
-	mpu_write_dpr(MPU_CONSOLE_DPR, ULMK_BOARD_VIRT_CONSOLE_BASE,
-		      ULMK_BOARD_VIRT_CONSOLE_BASE +
-		      ULMK_BOARD_VIRT_CONSOLE_SIZE);
-	*dpre |= 1u << MPU_CONSOLE_DPR;
-	*dpwe |= 1u << MPU_CONSOLE_DPR;
-#endif
-#else
-	/* Too few DPRs to split: flash, virt console and MMIO in one window. */
-	mpu_write_dpr(ULMK_ARCH_MPU_FLASH_DPR, ULMK_BOARD_FLASH_BASE,
-		      0xFFFFFFF8u);
-	*dpre |= 1u << ULMK_ARCH_MPU_FLASH_DPR;
-	*dpwe |= 1u << ULMK_ARCH_MPU_FLASH_DPR;
-#endif
 }
 
 void ulmk_arch_mpu_init(void)
@@ -655,16 +620,12 @@ void ulmk_arch_mpu_init(void)
 	uintptr_t kexec_hi;
 	uintptr_t utext_lo;
 	uintptr_t utext_hi;
-	uintptr_t kram_lo;
-	uintptr_t kram_hi;
 	uint32_t  prs0_cpr;
 
 	extern uint8_t _ulmk_kernel_exec_start[];
 	extern uint8_t _ulmk_kernel_exec_end[];
 	extern uint8_t _ulmk_user_text_start[];
 	extern uint8_t _ulmk_user_text_end[];
-	extern uint8_t _ulmk_kernel_data_start[];
-	extern uint8_t _ulmk_kernel_ram_end[];
 
 	/* Disable protection during reconfiguration (SYSCON is EndInit). */
 	ulmk_board_cpu_endinit_clear();
@@ -687,16 +648,9 @@ void ulmk_arch_mpu_init(void)
 	kexec_hi = (uintptr_t)_ulmk_kernel_exec_end;
 	utext_lo = (uintptr_t)_ulmk_user_text_start;
 	utext_hi = (uintptr_t)_ulmk_user_text_end;
-	kram_lo  = (uintptr_t)_ulmk_kernel_data_start;
-	kram_hi  = (uintptr_t)_ulmk_kernel_ram_end;
 
 	/* DPR 0: entire 4 GiB — kernel full R+W via PRS 0 */
 	mpu_write_dpr(ULMK_ARCH_MPU_KERNEL_DPR, 0x00000000u, 0xFFFFFFF8u);
-
-	/* DPR 1: kernel-owned static RAM — not exposed to PRS 1 */
-	if (kram_hi > kram_lo)
-		mpu_write_dpr(ULMK_ARCH_MPU_KRAM_DPR, (uint32_t)kram_lo,
-			      mpu_range_upper(kram_hi));
 
 	mpu_user_static(&g_mpu_user_dpre, &g_mpu_user_dpwe);
 
@@ -733,11 +687,11 @@ void ulmk_arch_mpu_init(void)
 			  (1u << ULMK_ARCH_MPU_NUM_DPR) - 1u,
 			  prs0_cpr);
 
-	/* PRS 1 (userspace): DPR 0 (bypass) and DPR 1 (kernel RAM) omitted. */
+	/* PRS 1 never enables the kernel bypass. */
 	mpu_write_enables(ULMK_ARCH_PRS_USER, g_mpu_user_dpre,
 			  g_mpu_user_dpwe, g_mpu_user_cpxe);
 
-#if ULMK_ARCH_MPU_LAZY
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 	mpu_cpu()->pinned = NULL;
 #endif
 	/* PRS 2, 3: remain zeroed (unused) */
@@ -776,10 +730,10 @@ void ulmk_arch_mpu_configure(uint8_t prs, const ulmk_arch_region_t *regions,
 void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 			uint8_t prs)
 {
-#if ULMK_ARCH_MPU_LAZY
-	struct mpu_cpu *c = mpu_cpu();
 	uint32_t dpre;
 	uint32_t dpwe;
+#if !ULMK_ARCH_MPU_EAGER_PHYS
+	struct mpu_cpu *c = mpu_cpu();
 	uint8_t  i;
 
 	/*
@@ -793,10 +747,14 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 	}
 	if (regions && regions == c->pinned)
 		return;
+#else
+	if (prs != ULMK_ARCH_PRS_USER) {
+		return;
+	}
+#endif
 
 	dpre = g_mpu_user_dpre;
 	dpwe = g_mpu_user_dpwe;
-	/* The kernel pins one region per thread: its stack. */
 	if (regions && count && regions[0].size) {
 		mpu_write_dpr(ULMK_ARCH_MPU_PIN_DPR, (uint32_t)regions[0].base,
 			      mpu_range_upper(regions[0].base +
@@ -804,23 +762,20 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 		mpu_perm_bits(regions[0].perms, ULMK_ARCH_MPU_PIN_DPR,
 			      &dpre, &dpwe);
 	}
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 	for (i = 0u; i < MPU_DYN_COUNT; i++)
 		c->win[i] = 0u;
 	c->next   = 0u;
 	c->pinned = regions;
 	c->dpre   = dpre;
 	c->dpwe   = dpwe;
-	mpu_write_enables(ULMK_ARCH_PRS_USER, dpre, dpwe, g_mpu_user_cpxe);
-#else
-	(void)regions;
-	(void)count;
-	(void)prs;
 #endif
+	mpu_write_enables(ULMK_ARCH_PRS_USER, dpre, dpwe, g_mpu_user_cpxe);
 }
 
 void ulmk_arch_mpu_flush(void)
 {
-#if ULMK_ARCH_MPU_LAZY
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 	struct mpu_cpu *c = mpu_cpu();
 	uint8_t i;
 
@@ -835,7 +790,7 @@ void ulmk_arch_mpu_flush(void)
 
 bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 {
-#if ULMK_ARCH_MPU_LAZY
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 	struct mpu_cpu *c = mpu_cpu();
 	uint8_t i;
 	uint8_t slot;
@@ -1297,7 +1252,7 @@ uint32_t trap_interrupted_psw(void)
  */
 bool ulmk_arch_trap_mem_fault(uint32_t tin)
 {
-#if ULMK_ARCH_MPU_LAZY
+#if !ULMK_ARCH_MPU_EAGER_PHYS
 	uint32_t  pcxi;
 	uint32_t *frame;
 	uint32_t  psw;

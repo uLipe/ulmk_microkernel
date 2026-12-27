@@ -62,6 +62,30 @@ class ResourceTest(unittest.TestCase):
         self.assertNotIn("DISABLED", header)
         self.assertNotIn("ULMK_RESOURCE_ID_PERIPH", header)
 
+    def test_tricore_mpu_limits(self):
+        # TC275 HIL: fill 11 after rotating 64-byte blocks used phantom DPR16.
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "ulmk"
+            out.mkdir()
+            (out / "platform.h").write_text("""
+#define ULMK_BOARD_SRC_BASE 0
+#define ULMK_BOARD_SRC_SRE_BIT 10
+#define ULMK_BOARD_FLASH_BASE 0
+""")
+            for patch, data, code, valid in (
+                (1, 16, 8, True), (1, 18, 8, False), (1, 16, 10, False),
+                (2, 18, 10, True), (2, 4, 4, True),
+            ):
+                with self.subTest(patch=patch, data=data, code=code):
+                    proc = subprocess.run([
+                        "cc", "-E", "-I", tmp, f"-DULMK_BOARD_TRICORE_ISA_PATCH={patch}",
+                        f"-DULMK_BOARD_MPU_NUM_DPR={data}", f"-DULMK_BOARD_MPU_NUM_CPR={code}",
+                        "../../arch/tricore/include/arch_config.h",
+                    ], capture_output=True, text=True)
+                    self.assertEqual(proc.returncode == 0, valid, proc.stderr)
+                    if not valid:
+                        self.assertIn("MPU range count", proc.stderr)
+
     def test_invalid_exports(self):
         for base, index, reason in (
             (0x1100, 0, "KERNEL_RAM"),

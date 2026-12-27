@@ -13,7 +13,7 @@ Platform overrides for the Linumiz `qemu-system-tricore` fork live in
 | `ULMK_BOARD_RAM_BASE` | `0x70000000` | `0x70000000` |
 | `ULMK_BOARD_HAVE_VIRT_CONSOLE` | `0` | `1` |
 | `ULMK_BOARD_IDLE_IS_WAIT` | `1` | `0` |
-| `ULMK_BOARD_MPU_NUM_DPR` | `18` | `4` |
+| `ULMK_BOARD_MPU_NUM_DPR` | `16` | `4` |
 
 Real silicon boards supply their own `board_config.h` under `ULMK_CHIP_DIR`.
 
@@ -34,5 +34,8 @@ advances between timer interrupts.
 
 ## MPU
 
-`ULMK_BOARD_MPU_NUM_DPR == 4` on QEMU — no spare DPR for per-thread dynamic
-regions; extra mmap regions are tracked in the kernel but ignored by arch.
+With four DPRs and no reliable fault address in DEADD, this target uses
+`ULMK_ARCH_MPU_EAGER_PHYS`: DPR3 holds at most one physical mapping per
+thread, installed at map time and on switch. The user pool and stacks
+share the static user RAM range, so this is not a heap isolation test.
+On TC275, DPR3 pins the stack and DPR4–15 cache per-thread windows on fault.
