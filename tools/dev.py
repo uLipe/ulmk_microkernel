@@ -680,7 +680,7 @@ def _run_build(args: argparse.Namespace) -> None:
     wcet = "silicon_wcet" in enabled or args.syscall_wcet
     component_flags.append(f"-DULMK_CONFIG_SYSCALL_WCET={int(wcet)}")
     enable_smp = bool(getattr(args, "enable_smp", False))
-    if "silicon_smp_smoke" in enabled:
+    if SILICON_SMP_ONLY.intersection(enabled):
         enable_smp = True
     enable_mmu = bool(getattr(args, "enable_mmu", False))
     if enable_mmu and board.get("ULMK_BOARD_HAVE_SV32") != "1":
@@ -903,7 +903,7 @@ def _run_all_shell(kind: str, tests: list[str], arch: str,
 
 
 SILICON_TIMEOUT = 90
-SILICON_SMP_ONLY = frozenset({"silicon_smp_smoke"})
+SILICON_SMP_ONLY = frozenset({"silicon_smp_smoke", "silicon_smp_ipc"})
 # icount's cycle counter is one virtual clock shared by every hart: the
 # instructions another hart runs while a syscall is in flight land in its
 # sample, so per-hart WCET is only meaningful on single-hart QEMU.
@@ -918,6 +918,7 @@ SILICON_QEMU_EXTRA = {
 # Cases that need board hardware a QEMU machine does not model.
 SILICON_QEMU_SKIP = {
     "silicon_device_manager": "no device-manager adapters (board_devices)",
+    "silicon_smp_ipc": "physical STM clock required; use sdk_suite/smp_ipc_mesh on QEMU",
 }
 
 
