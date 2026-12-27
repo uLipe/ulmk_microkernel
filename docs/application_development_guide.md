@@ -317,8 +317,10 @@ also hold `ULMK_CAP_MAP_PERIPH` and map the device in its own thread.
 cannot give a thread access to a device it was not assigned.
 See [API §5](api_spec.md#5-capabilities).
 
-Allocate private memory with `ulmk_malloc()` (needs `ULMK_CAP_HEAP`). Every
-call is a syscall that records one area for the caller. On hardware the
+To enable `ulmk_malloc()`, export a dedicated RAM bank named `USER_HEAP` in
+the board DTS. Give a child `.caps = ULMK_CAP_HEAP` and `.resource_mask =
+UINT64_C(1) << ULMK_RESOURCE_ID_USER_HEAP`, or inherit both. The SDK chooses
+the block in userspace; a successful claim records one area. On hardware the
 first access loads the window. The four-DPR TriCore emulator shares a
 static pool and cannot demonstrate heap isolation.
 

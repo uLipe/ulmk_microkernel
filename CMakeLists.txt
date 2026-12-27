@@ -222,6 +222,7 @@ if(ULMK_SDK)
     add_library(ulmk_board STATIC
         ${ULMK_ARCH_EXE_SOURCES}
         ${_ULMK_BOARD_SRCS}
+        ${CMAKE_SOURCE_DIR}/components/ulmk_heap/heap.c
         ${CMAKE_SOURCE_DIR}/kernel/init/user_entry.c)
 
     target_include_directories(ulmk_board PRIVATE
@@ -275,6 +276,7 @@ else()
     set(_ulmk_exe_sources
         ${ULMK_ARCH_EXE_SOURCES}
         ${_ULMK_BOARD_SRCS}
+        ${CMAKE_SOURCE_DIR}/components/ulmk_heap/heap.c
         ${CMAKE_SOURCE_DIR}/kernel/init/user_entry.c)
 
     if("${_ULMK_ROOT_THREAD_COMP}" STREQUAL "")

@@ -9,7 +9,7 @@
  *
  * Usage: @code #include <ulmk/microkernel.h> @endcode
  *
- * All public API functions are static inline syscall wrappers: they issue the
+ * Most public API functions are static inline syscall wrappers: they issue the
  * architecture's SYSCALL/trap instruction and the kernel router
  * (kernel/syscall/syscall_router.c) dispatches to the handler.
  *
@@ -168,7 +168,7 @@ typedef struct {
 #define ULMK_CAP_MAP_PERIPH	(1u << 3)  /* may map peripheral MMIO regions */
 #define ULMK_CAP_GRANT_CAP	(1u << 4)  /* may grant capabilities to others */
 #define ULMK_CAP_MAP_SHARED	(1u << 5)  /* may map shared phys windows (SDRAM/FB) */
-#define ULMK_CAP_HEAP		(1u << 6)  /* may allocate from the kernel heap */
+#define ULMK_CAP_HEAP		(1u << 6)  /* may claim delegated USER_HEAP ranges */
 #define ULMK_CAP_ALL		(ULMK_CAP_SPAWN | ULMK_CAP_KILL | ULMK_CAP_IRQ | \
 				 ULMK_CAP_MAP_PERIPH | ULMK_CAP_GRANT_CAP | \
 				 ULMK_CAP_MAP_SHARED | ULMK_CAP_HEAP)
@@ -661,13 +661,16 @@ static inline int ulmk_notif_destroy(ulmk_notif_t notif)
  * Areas are private unless granted or inherited at thread creation.
  * ========================================================================= */
 
+/* SDK userspace allocator. The kernel accepts only explicit range claims. */
+void *ulmk_heap_map(size_t size, uint32_t perms);
+
 /**
  * @brief Map a memory region.
  * @param hint  Physical base for @c ULMK_MMAP_PERIPH / @c ULMK_MMAP_SHARED;
  *              ignored for @c ULMK_MMAP_ANON.
  * @param size  Region size in bytes.
  * @param perms Read, or read and write. Dynamic areas are never executable.
- * @param flags @c ULMK_MMAP_ANON (kernel heap, requires @c ULMK_CAP_HEAP),
+ * @param flags @c ULMK_MMAP_ANON (USER_HEAP ID plus @c ULMK_CAP_HEAP),
  *              @c ULMK_MMAP_PERIPH (MMIO, requires @c ULMK_CAP_MAP_PERIPH),
  *              or @c ULMK_MMAP_SHARED (fixed physical window / SDRAM / FB;
  *              requires @c ULMK_CAP_MAP_SHARED).
@@ -679,6 +682,10 @@ static inline void *ulmk_mem_map(void *hint, size_t size,
 			       uint32_t perms, uint32_t flags)
 {
 	uint32_t r;
+
+	if (flags == ULMK_MMAP_ANON) {
+		return ulmk_heap_map(size, perms);
+	}
 	ULMK_SYSCALL_4(ULMK_SYS_MMAP, hint, size, perms, flags, r);
 	/*
 	 * Kernel errors are small negative ints (ULMK_E*).  Do not treat any
@@ -715,9 +722,9 @@ static inline int ulmk_mem_unmap(void *addr, size_t size)
 }
 
 /**
- * @brief Allocate private read/write memory from the kernel heap.
+ * @brief Allocate private read/write memory from the userspace heap bank.
  * @return Block aligned to the MPU granule, or NULL.
- * @pre Caller holds @c ULMK_CAP_HEAP.
+ * @pre Caller holds @c ULMK_CAP_HEAP and the USER_HEAP resource ID.
  */
 static inline void *ulmk_malloc(size_t size)
 {

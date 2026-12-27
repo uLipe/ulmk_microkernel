@@ -27,6 +27,7 @@
 #define MEM_PERMS	(ULMK_PERM_READ | ULMK_PERM_WRITE)
 
 #if ULMK_CONFIG_BOARD_RESOURCES
+#include <ulmk/resources.h>
 extern const ulmk_boot_resource_t ulmk_board_resources[];
 #endif
 
@@ -50,6 +51,93 @@ static bool can_map_type(const ulmk_thread_t *th, uint8_t type)
 }
 
 #if ULMK_CONFIG_BOARD_RESOURCES
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+#define BANK_BASE	ULMK_DT_USER_HEAP_BASE
+#define BANK_SIZE	ULMK_DT_USER_HEAP_SIZE
+#define GRANULE		ULMK_ARCH_REGION_ALIGN
+
+_Static_assert((BANK_BASE | BANK_SIZE) % GRANULE == 0u, "unaligned USER_HEAP");
+_Static_assert(BANK_SIZE <= UINT32_MAX - BANK_BASE, "USER_HEAP wraps");
+
+/* Occupancy only: no placement decisions or free lists in the kernel. */
+static uint32_t UL_KERNEL_BSS claims[(BANK_SIZE / GRANULE + 31u) / 32u];
+
+static bool claim_range(uintptr_t addr, size_t size, bool release)
+{
+	uint32_t start = (addr - BANK_BASE) / GRANULE;
+	uint32_t end = start + size / GRANULE;
+	uint32_t first = start / 32u;
+	uint32_t last = (end - 1u) / 32u;
+	uint32_t mask;
+	uint32_t i;
+
+	for (i = first; i <= last; i++) {
+		mask = i == first ? UINT32_MAX << (start % 32u) : UINT32_MAX;
+		if (i == last) {
+			mask &= UINT32_MAX >> (31u - ((end - 1u) % 32u));
+		}
+		if (release) {
+			claims[i] &= ~mask;
+		} else if (claims[i] & mask) {
+			if (i != first) {
+				claim_range(addr, (i * 32u - start) * GRANULE, true);
+			}
+			return false;
+		} else {
+			claims[i] |= mask;
+		}
+	}
+	return true;
+}
+
+static int claim_area(ulmk_thread_t *cur, uintptr_t addr, size_t size, uint32_t perms)
+{
+	ulmk_arch_irq_key_t key;
+	int rc;
+
+	if (!holds_resource(cur, ULMK_RESOURCE_ID_USER_HEAP)) {
+		return ULMK_EPERM;
+	}
+	if (!size || (addr | size) % GRANULE || addr < BANK_BASE ||
+	    size > BANK_SIZE || addr - BANK_BASE > BANK_SIZE - size) {
+		return ULMK_EINVAL;
+	}
+	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
+	if (!claim_range(addr, size, false)) {
+		rc = ULMK_ENOSPC;
+	} else {
+		rc = ulmk_area_insert(&cur->areas, addr, size, perms & MEM_PERMS,
+				      ULMK_REGION_HEAP, ULMK_AREA_BACKED, NULL, NULL);
+		if (rc != ULMK_OK) {
+			claim_range(addr, size, true);
+		}
+	}
+	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
+	return rc;
+}
+
+static void release_claim(const struct ulmk_area *a)
+{
+	volatile uint64_t *p = (volatile uint64_t *)a->base;
+	size_t size = a->size;
+	ulmk_arch_irq_key_t key;
+
+	/*
+	 * Free ranges are clean by construction. Keep the claim live across
+	 * the scrub, but never hold the area lock for a payload-sized loop.
+	 */
+	_Static_assert(GRANULE % sizeof(*p) == 0u, "partial scrub");
+	do {
+		*p++ = 0u;
+		size -= sizeof(*p);
+	} while (size);
+
+	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
+	claim_range(a->base, a->size, true);
+	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
+}
+#endif
+
 /* Only the address-based API needs reverse lookup. Test membership before
  * indexing: sparse catalogues end at the highest exported ID, not at 63. */
 static uint32_t resource_for_range(uint64_t mask, uintptr_t base, size_t size)
@@ -88,6 +176,11 @@ static int physical_area(const ulmk_thread_t *cur, uint32_t flags,
 	if (!holds_resource(cur, id)) {
 		return ULMK_EPERM;
 	}
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+	if (id == ULMK_RESOURCE_ID_USER_HEAP) {
+		return ULMK_EPERM;
+	}
+#endif
 	r = &ulmk_board_resources[id];
 	mmio = r->kind == ULMK_RESOURCE_MMIO;
 	region->type = mmio ? ULMK_REGION_PERIPH : ULMK_REGION_SHARED;
@@ -113,6 +206,11 @@ static ulmk_thread_t *set_owner(struct ulmk_area_set *s)
 	return (ulmk_thread_t *)((uint8_t *)s - offsetof(ulmk_thread_t, areas));
 }
 
+#if ULMK_CONFIG_ENABLE_SMP
+/* A concurrent drop may have detached an alias but not yet received its ACK. */
+static uint32_t flushing[ULMK_NR_CPUS];
+#endif
+
 /*
  * Windows are only ever live on the CPU running their thread, and a switch
  * drops them, so leaving the set is enough unless that thread is running.
@@ -132,8 +230,11 @@ void ulmk_kern_area_dropped(struct ulmk_area_set *s)
 	}
 #if ULMK_CONFIG_ENABLE_SMP
 	if (th->cpu != (uint8_t)ulmk_arch_cpu_id() &&
-	    ulmk_percpu_of(th->cpu)->current == th)
+	    ulmk_percpu_of(th->cpu)->current == th &&
+	    !(ulmk_percpu()->mpu_shootdown & (1u << th->cpu))) {
+		__atomic_fetch_add(&flushing[th->cpu], 1u, __ATOMIC_RELEASE);
 		ulmk_percpu()->mpu_shootdown |= 1u << th->cpu;
+	}
 #endif
 }
 
@@ -160,7 +261,7 @@ static uint32_t mpu_flush_xcall(void *arg)
 
 /*
  * Finish a drop: flush the CPUs still running a thread that lost an area,
- * then free the blocks retired meanwhile.  Called with no lock held.  The
+ * then release the claims retired meanwhile. Called with no lock held. The
  * list is detached first so a nested settle (from a request served while
  * waiting) cannot free a block this one has not shot down yet.
  */
@@ -179,14 +280,20 @@ static void mem_settle(void)
 #if ULMK_CONFIG_ENABLE_SMP
 	mask = pc->mpu_shootdown;
 	pc->mpu_shootdown = 0u;
-	for (cpu = 0u; mask; cpu++, mask >>= 1) {
-		if (mask & 1u)
+	for (cpu = 0u; cpu < ULMK_NR_CPUS && (a || mask); cpu++, mask >>= 1) {
+		if ((mask & 1u) || (a && __atomic_load_n(&flushing[cpu], __ATOMIC_ACQUIRE))) {
 			(void)ulmk_xcall(cpu, mpu_flush_xcall, NULL);
+		}
+		if (mask & 1u) {
+			__atomic_fetch_sub(&flushing[cpu], 1u, __ATOMIC_RELEASE);
+		}
 	}
 #endif
 	for (; a; a = n) {
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+		release_claim(a);
+#endif
 		n = a->next;
-		ulmk_heap_free((void *)a->base);
 		ulmk_heap_free(a);
 	}
 }
@@ -215,44 +322,32 @@ uint32_t ulmk_kern_mem_map(uint32_t hint, uint32_t size,
 			   uint32_t perms, uint32_t flags)
 {
 	ulmk_thread_t *cur = ulmk_sched_current();
+#if ULMK_CONFIG_BOARD_RESOURCES
 	ulmk_arch_irq_key_t key;
 	ulmk_arch_region_t region = { .base = hint, .size = size };
 	struct ulmk_area *area;
 	uint8_t id = UINT8_MAX;
-	uint8_t aflags = 0u;
 	int rc;
+#endif
 
 	if (!cur || !data_perms_valid(perms)) {
 		return (uint32_t)(int32_t)ULMK_EINVAL;
 	}
-	if (flags == ULMK_MMAP_ANON) {
-		if (!size || size > UINT32_MAX - (ULMK_ARCH_REGION_ALIGN - 1u)) {
-			return (uint32_t)(int32_t)ULMK_EINVAL;
-		}
-		region.type = ULMK_REGION_HEAP;
-		aflags = ULMK_AREA_BACKED;
-		/* The block is granule-rounded anyway; let windows use it all. */
-		region.size = (size + ULMK_ARCH_REGION_ALIGN - 1u) &
-			      ~(size_t)(ULMK_ARCH_REGION_ALIGN - 1u);
-		region.base = (uintptr_t)ulmk_heap_aligned_alloc(ULMK_ARCH_REGION_ALIGN,
-								 region.size);
-		if (!region.base) {
-			return (uint32_t)(int32_t)ULMK_ENOMEM;
-		}
-	} else {
 #if ULMK_CONFIG_BOARD_RESOURCES
-		rc = physical_area(cur, flags, &region, &id);
-		if (rc != ULMK_OK) {
-			return (uint32_t)(int32_t)rc;
-		}
-#else
-		return (uint32_t)(int32_t)ULMK_EPERM;
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+	if (flags == ULMK_MMAP_ANON) {
+		rc = claim_area(cur, hint, size, perms);
+		return rc == ULMK_OK ? hint : (uint32_t)rc;
+	}
 #endif
+	rc = physical_area(cur, flags, &region, &id);
+	if (rc != ULMK_OK) {
+		return (uint32_t)rc;
 	}
 
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
 	rc = ulmk_area_insert(&cur->areas, region.base, region.size, perms & MEM_PERMS,
-			      region.type, aflags, NULL, &area);
+			      region.type, 0u, NULL, &area);
 	if (rc == ULMK_OK) {
 		area->resource_id = id;
 #if ULMK_ARCH_MPU_EAGER_PHYS
@@ -263,12 +358,13 @@ uint32_t ulmk_kern_mem_map(uint32_t hint, uint32_t size,
 	}
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
 
-	if (rc != ULMK_OK) {
-		if (aflags & ULMK_AREA_BACKED)
-			ulmk_heap_free((void *)region.base);
-		return (uint32_t)(int32_t)rc;
-	}
-	return (uint32_t)region.base;
+	return rc == ULMK_OK ? (uint32_t)region.base : (uint32_t)rc;
+#else
+	(void)hint;
+	(void)size;
+	(void)flags;
+	return (uint32_t)ULMK_EPERM;
+#endif
 }
 
 /*

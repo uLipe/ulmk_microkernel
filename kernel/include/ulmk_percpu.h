@@ -45,8 +45,7 @@ struct ulmk_percpu {
 	struct ulmk_thread *irq_attach_owner;
 	uint8_t             irq_attach_srpn;
 	/*
-	 * Backed areas dropped under the area lock.  Their blocks are freed
-	 * only once no CPU can still reach them through a live window.
+	 * Retain exclusive range claims until remote windows are flushed.
 	 */
 	struct ulmk_area   *area_retired;
 #if ULMK_CONFIG_ENABLE_SMP

@@ -13,6 +13,9 @@
 #include <ulmk/microkernel.h>
 #include <ulmk/config.h>
 #include <ulmk_arch.h>
+#if ULMK_CONFIG_BOARD_RESOURCES && ULMK_ARCH_MPU_EAGER_PHYS
+#include <ulmk/resources.h>
+#endif
 #include <kernel/include/ulmk_printk.h>
 /* =========================================================================
  * CPU control
@@ -595,6 +598,11 @@ static void mpu_user_static(uint32_t *dpre, uint32_t *dpwe)
 	extern uint8_t _ulmk_user_pool_end[];
 
 	uintptr_t uram_hi = (uintptr_t)_ulmk_user_pool_end;
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+	if (uram_hi == ULMK_DT_USER_HEAP_BASE) {
+		uram_hi += ULMK_DT_USER_HEAP_SIZE;
+	}
+#endif
 #endif
 
 	*dpre = 0u;

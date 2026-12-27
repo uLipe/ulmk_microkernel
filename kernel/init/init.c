@@ -81,6 +81,12 @@ void ulmk_kern_start(void)
 	boot_info.mem_count = 0u;
 	boot_info.resources = ulmk_board_resources;
 	boot_info.resource_mask = ulmk_board_resource_mask();
+#ifdef ULMK_RESOURCE_ID_USER_HEAP
+	if (ulmk_boot_resource(&boot_info, ULMK_RESOURCE_ID_USER_HEAP)) {
+		zero_words((uint32_t *)ULMK_DT_USER_HEAP_BASE,
+			   (uint32_t *)(ULMK_DT_USER_HEAP_BASE + ULMK_DT_USER_HEAP_SIZE));
+	}
+#endif
 #endif
 	ulmk_kern_main(&boot_info);
 

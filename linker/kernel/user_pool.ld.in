@@ -3,9 +3,8 @@
  * Physical allocator pool: the remaining KERNEL_RAM after all static
  * sections have been placed.
  *
- * ulmk_arch_phys_alloc_init() receives these symbols at boot and manages
- * the range as a simple first-fit allocator.  Thread stacks and anonymous
- * ulmk_mem_map() regions are carved from here.
+ * Kernel TLSF supplies thread stacks and kernel objects from this pool.
+ * Userspace allocations come from a separate DTS USER_HEAP bank.
  *
  * Always the last section in KERNEL_RAM so it expands to the end.
  */

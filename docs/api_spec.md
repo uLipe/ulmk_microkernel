@@ -216,7 +216,7 @@ for clients that need only IPC.
 | `ULMK_CAP_MAP_PERIPH` | 3 | MMIO mappings; requires `DRIVER` and the device ID |
 | `ULMK_CAP_GRANT_CAP` | 4 | `ulmk_cap_grant()` |
 | `ULMK_CAP_MAP_SHARED` | 5 | Physical RAM mappings; requires the bank ID |
-| `ULMK_CAP_HEAP` | 6 | `ulmk_mem_map()` with `ULMK_MMAP_ANON`, `ulmk_malloc()` |
+| `ULMK_CAP_HEAP` | 6 | Claim a range in `USER_HEAP`; also requires its resource ID |
 | `ULMK_CAP_ALL` | 0x7F | All defined operation flags, not a resource mask |
 
 ---
@@ -522,10 +522,29 @@ void *ulmk_malloc(size_t size);
 int   ulmk_free(void *ptr);
 ```
 
-`ulmk_malloc()` is `ulmk_mem_map(NULL, size, READ | WRITE, ULMK_MMAP_ANON)`:
-one syscall, one area, aligned to the MPU granule.  Requires `ULMK_CAP_HEAP`;
-returns NULL on failure (including `size == 0`).  `ulmk_free()` unmaps the
-block and revokes every grant made from it.
+`ulmk_malloc()` calls `ulmk_mem_map(NULL, size, READ | WRITE, ULMK_MMAP_ANON)`.
+The SDK links `components/ulmk_heap` into user text. It rounds the size and
+selects a range in the dedicated DTS `USER_HEAP` RAM bank by next fit. A
+shared cursor is a hint, not a lock or a source of permissions. On collision
+the allocator retries at most once per candidate start. Zero, overflow,
+exhaustion, missing bank or missing delegation return `NULL`.
+
+The raw `MMAP/ANON` ABI now takes an **explicit** aligned base and size.
+It requires both `ULMK_CAP_HEAP` and the probed `USER_HEAP` ID. Neither
+`SHARED` nor `RESOURCE` can map that bank. The kernel clears it once at
+boot after probing. It checks exclusivity with one bit per granule and
+inserts an area. After the last reference and any remote invalidations,
+it scrubs the payload before releasing the bits. Bitmap work scales with
+the number of words touched, clearing with bytes, area insertion with
+area count and retries with fragmentation. Kernel TLSF still supplies
+TCBs, stacks and mapping records, never the payload of `ulmk_malloc()`.
+`ulmk_free()` unmaps the block and revokes its grants. On thread death a
+surviving grant retains the claim until the final reference disappears.
+Rebuild applications and the SDK together.
+
+The four-DPR TriCore QEMU target includes the bank in a shared static
+window. It exercises claims and grants, **not** hardware isolation of
+heap contents. Use the TC275 or a port with private mappings for that.
 
 ---
 
@@ -551,7 +570,7 @@ resource mask; adjacent devices never form a single mapping.
 
 | Flag | Meaning |
 |------|---------|
-| `ULMK_MMAP_ANON` | Private block from the kernel heap (requires `ULMK_CAP_HEAP`) |
+| `ULMK_MMAP_ANON` | Private range of the delegated `USER_HEAP` bank (SDK chooses base) |
 | `ULMK_MMAP_RESOURCE` | Whole resource by ID (`hint` = ID, `size` = 0); used by `ulmk_mem_map_resource()` |
 | `ULMK_MMAP_PERIPH` | Map MMIO (`ULMK_PRIV_DRIVER` and `ULMK_CAP_MAP_PERIPH`) |
 | `ULMK_MMAP_SHARED` | Map a fixed physical window (SDRAM, framebuffer, …); requires `ULMK_CAP_MAP_SHARED`. Arch MPU uses `ULMK_REGION_SHARED` (ARMv7-M: Normal WB non-shareable for FMC/LTDC — clean D-cache before LTDC/DMA; not `ULMK_MMAP_PERIPH`) |
