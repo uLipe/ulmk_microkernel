@@ -27,6 +27,7 @@ typedef int32_t ulmk_notif_t;
 #define ULMK_EDEADLK	-5
 #define ULMK_ESRCH	-6
 #define ULMK_ETIMEOUT	-7
+#define ULMK_ECANCELED	-8
 
 /* Capabilities */
 #define ULMK_CAP_SPAWN		(1u << 0)

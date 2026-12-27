@@ -51,6 +51,7 @@
 #include "include/ulmk/microkernel.h"
 #include "include/ulmk/config.h"
 #include "../../kernel/include/ulmk_thread_internal.h"
+#include "../../kernel/include/ulmk_timer.h"
 #include "../../kernel/include/ulmk_sched.h"
 #include "../../kernel/include/ulmk_mem_internal.h"
 #include "../../kernel/syscall/syscall_router.h"
@@ -117,25 +118,6 @@ int ulmk_mem_thread_inherit(ulmk_thread_t *c, const ulmk_thread_t *p)
 /* ── Scheduler stubs ───────────────────────────────────────────────────────── */
 
 ulmk_thread_t *ulmk_sched_current(void) { return g_current; }
-
-uint32_t ulmk_ms_to_ticks(uint32_t ms)
-{
-	return ms ? ms : 1u;
-}
-
-int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
-		     void (*cb)(struct ulmk_timeout *to))
-{
-	(void)th;
-	(void)ms;
-	(void)cb;
-	return 0;
-}
-
-void ulmk_timeout_disarm(ulmk_thread_t *th)
-{
-	(void)th;
-}
 
 void ulmk_sched_enqueue(ulmk_thread_t *t)
 {
@@ -491,6 +473,41 @@ static void test_yield(void)
 	EXPECT(g_schedule_count == 1);
 }
 
+/* TC275 SMP silicon_stress: the next 1 kHz tick arrived after just 171.33 us. */
+static void test_sleep_one_ms_mid_tick(void)
+{
+	ulmk_thread_t *th = make_thread(5);
+
+	EXPECT(th != NULL);
+	g_current = th;
+	ulmk_timer_init();
+	EXPECT(ulmk_kern_sleep(1u) == ULMK_OK);
+	ulmk_timer_tick();
+	EXPECT(th->state == UL_THREAD_STATE_BLOCKED);
+	EXPECT(g_enqueue_count == 0);
+	ulmk_timer_tick();
+	EXPECT(th->state == UL_THREAD_STATE_READY);
+	EXPECT(g_enqueue_count == 1);
+}
+
+static void test_sleep_tick_limits(void)
+{
+	ulmk_thread_t *th = make_thread(5);
+
+	EXPECT(th != NULL);
+	g_current = th;
+	ulmk_timer_init();
+	EXPECT((int32_t)ulmk_kern_sleep(ULMK_TIMER_TIMEOUT_MAX) == ULMK_EINVAL);
+	EXPECT(g_dequeue_count == 0);
+	EXPECT(ulmk_kern_sleep(ULMK_TIMER_TIMEOUT_MAX - 1u) == ULMK_OK);
+	EXPECT(th->timeout.expires == ULMK_TIMER_TIMEOUT_MAX);
+	EXPECT(ulmk_kern_sleep_cancel(th->tid) == ULMK_OK);
+	EXPECT(th->block_status == ULMK_ECANCELED);
+	EXPECT(ulmk_kern_sleep(0u) == ULMK_OK);
+	ulmk_timer_tick();
+	EXPECT(th->state == UL_THREAD_STATE_READY);
+}
+
 static void test_exit(void)
 {
 	ulmk_thread_t *th = make_thread(5);
@@ -536,6 +553,8 @@ int main(void)
 	RUN(test_self_current);
 	RUN(test_self_no_current);
 	RUN(test_yield);
+	RUN(test_sleep_one_ms_mid_tick);
+	RUN(test_sleep_tick_limits);
 	test_exit();
 
 	printf("\nResults: %d passed, %d failed\n", g_pass, g_fail);

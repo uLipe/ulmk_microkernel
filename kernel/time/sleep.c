@@ -27,13 +27,12 @@ uint32_t ulmk_ms_to_ticks(uint32_t ms)
 	return (uint32_t)ticks;
 }
 
-int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
+static int arm_ticks(ulmk_thread_t *th, uint32_t ticks,
 		     void (*cb)(struct ulmk_timeout *to))
 {
-	uint32_t ticks = ulmk_ms_to_ticks(ms);
-
-	if (!th || !cb || ticks == 0u)
+	if (!th || !cb || ticks == 0u) {
 		return ULMK_EINVAL;
+	}
 
 	/*
 	 * Cancel first — never sys_dnode_init() a still-linked node.
@@ -43,6 +42,12 @@ int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
 	(void)ulmk_timer_cancel(&th->timeout);
 	th->timeout.cb = cb;
 	return ulmk_timer_add(&th->timeout, ticks);
+}
+
+int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
+		     void (*cb)(struct ulmk_timeout *to))
+{
+	return arm_ticks(th, ulmk_ms_to_ticks(ms), cb);
 }
 
 void ulmk_timeout_disarm(ulmk_thread_t *th)
@@ -87,9 +92,15 @@ uint32_t ulmk_kern_sleep(uint32_t ms)
 {
 	ulmk_thread_t      *cur;
 	ulmk_arch_irq_key_t key;
+	uint32_t ticks = ulmk_ms_to_ticks(ms);
 
-	if (ulmk_ms_to_ticks(ms) == 0u)
+	/* The next tick can be imminent. Count only full ticks for a sleep. */
+	if (ticks == 0u || ticks >= ULMK_TIMER_TIMEOUT_MAX) {
 		return (uint32_t)(int32_t)ULMK_EINVAL;
+	}
+	if (ms != 0u) {
+		ticks++;
+	}
 
 	cur = ulmk_sched_current();
 	if (!cur)
@@ -104,7 +115,7 @@ uint32_t ulmk_kern_sleep(uint32_t ms)
 	ulmk_sched_dequeue(cur);
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_thread, key);
 
-	if (ulmk_timeout_arm(cur, ms, sleep_timeout_cb) != ULMK_OK) {
+	if (arm_ticks(cur, ticks, sleep_timeout_cb) != ULMK_OK) {
 		key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_thread);
 		if (cur->state == UL_THREAD_STATE_BLOCKED &&
 		    cur->blocked_reason == UL_BLOCKED_SLEEP) {

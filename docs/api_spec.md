@@ -691,8 +691,10 @@ int  ulmk_sleep_cancel(ulmk_tid_t tid);
 void ulmk_tick_start(void);
 ```
 
-- `ulmk_sleep_ms` — block the calling thread for approximately `ms` milliseconds
-  (rounded up to the next tick at `ULMK_CONFIG_TICK_HZ`, typically 1 kHz).
+- `ulmk_sleep_ms` — for a positive delay, wait at least `ms` milliseconds.
+  The first tick may be partial, so the wheel counts one extra tick after
+  rounding up at `ULMK_CONFIG_TICK_HZ`. At 1 kHz, 1 ms expires on the second
+  tick and the maximum request is 258047 ms. Zero waits for the next tick.
 - `ulmk_sleep_cancel` — wake a sleeper with `ULMK_ECANCELED`.
 - `ulmk_tick_start` — arm the arch tick once (idempotent).  Called from
   `board_timer_start()` during `board_services_init()`.
