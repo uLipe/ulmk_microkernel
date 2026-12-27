@@ -672,6 +672,12 @@ static void test_notif_wait_slow_path(void)
 	ASSERT(waiter->blocked_reason == UL_BLOCKED_NOTIF);
 	ASSERT(n->waiter == waiter);
 	ASSERT(g_schedule_count == 0);
+
+	ASSERT(ulmk_kern_notif_signal(0, 0x1) == ULMK_OK);
+	ASSERT(bits == 0x1);
+	ASSERT(n->waiter == NULL);
+	/* A later kill must not follow a handle freed after delivery. */
+	ASSERT(waiter->blocked_notif == ULMK_NOTIF_INVALID);
 }
 
 /* ── notif_poll ────────────────────────────────────────────────────────── */

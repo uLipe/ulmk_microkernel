@@ -133,6 +133,7 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 
 	n->bits          &= ~delivered;
 	n->waiter         = NULL;
+	w->blocked_notif  = ULMK_NOTIF_INVALID;
 	w->notif_received = delivered;
 	if (w->timeout.cb)
 		need_disarm = 1;
@@ -141,7 +142,6 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 		ulmk_recv_or_notif_result_t *rn = w->rn_result_outptr;
 
 		ulmk_ep_recv_queue_remove(w);
-		w->blocked_notif = ULMK_NOTIF_INVALID;
 		if (rn) {
 			rn->is_notif   = 1;
 			rn->notif_bits = delivered;
