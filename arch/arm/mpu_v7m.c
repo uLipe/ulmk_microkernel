@@ -2,11 +2,8 @@
 /*
  * ARMv7-M MPU (PMSAv7) — arch/arm/mpu_v7m.c
  *
- * PMSAv7 regions must be a power-of-two in size and aligned to that size, so
- * arbitrary kernel stack/heap regions are rounded up (same scheme as the RISC-V
- * PMP NAPOT port).  Privileged code keeps default access via PRIVDEFENA, so only
- * user-visible regions are programmed: a static user-text + MMIO pair plus the
- * per-thread dynamic regions supplied by the scheduler.
+ * PRIVDEFENA keeps the privileged background map. Only user text and static
+ * RAM are permanent. Stacks and lazy windows must fit without rounding.
  *
  * Compiled only for ARMv7-M builds; the file is empty when ULMK_ARCH_ARMV8M=1.
  */
@@ -39,21 +36,21 @@
  */
 #define RASR_MEM_SHARED	((1u << 17) | (1u << 16))
 
-static uint32_t perm_to_attr(uint32_t perms, uint8_t type)
+static uint32_t data_attr(uint32_t perms, uint8_t type)
 {
 	uint32_t attr;
 
 	attr = (perms & ULMK_PERM_WRITE) ? RASR_AP_RW_ANY : RASR_AP_RO_ANY;
-	if (!(perms & ULMK_PERM_EXEC))
-		attr |= RASR_XN;
-	if (type == ULMK_REGION_PERIPH)
+	if (type == ULMK_REGION_PERIPH) {
 		attr |= RASR_MEM_DEVICE;
-	else if (type == ULMK_REGION_SHARED)
+	} else if (type == ULMK_REGION_SHARED) {
 		attr |= RASR_MEM_SHARED;
-	else
+	} else {
 		attr |= RASR_MEM_NORMAL;
-	return attr;
+	}
+	return attr | RASR_XN;
 }
+
 static uint32_t log2_cover(uintptr_t base, uintptr_t size, uintptr_t *out_base)
 {
 	uintptr_t end = base + size;
@@ -64,8 +61,9 @@ static uint32_t log2_cover(uintptr_t base, uintptr_t size, uintptr_t *out_base)
 	for (;;) {
 		rsize = (uintptr_t)1u << l;
 		rbase = base & ~(rsize - 1u);
-		if (rbase + rsize >= end || l >= 31u)
+		if (end - rbase <= rsize || l >= 31u) {
 			break;
+		}
 		l++;
 	}
 	*out_base = rbase;
@@ -74,8 +72,8 @@ static uint32_t log2_cover(uintptr_t base, uintptr_t size, uintptr_t *out_base)
 
 static void region_disable(uint8_t slot)
 {
+	/* Moving a live XN region to zero can block the next kernel fetch. */
 	REG32(ULMK_ARCH_MPU_RNR)  = slot;
-	REG32(ULMK_ARCH_MPU_RBAR) = 0u;
 	REG32(ULMK_ARCH_MPU_RASR) = 0u;
 }
 
@@ -85,21 +83,6 @@ static void region_write(uint8_t slot, uintptr_t rbase, uint32_t l,
 	REG32(ULMK_ARCH_MPU_RNR)  = slot;
 	REG32(ULMK_ARCH_MPU_RBAR) = (uint32_t)rbase | RBAR_VALID | slot;
 	REG32(ULMK_ARCH_MPU_RASR) = RASR_ENABLE | ((l - 1u) << 1) | attr;
-}
-
-static void region_program(uint8_t slot, uintptr_t base, uintptr_t size,
-			   uint32_t attr)
-{
-	uint32_t l;
-	uintptr_t rbase;
-
-	if (size == 0u) {
-		region_disable(slot);
-		return;
-	}
-
-	l = log2_cover(base, size, &rbase);
-	region_write(slot, rbase, l, attr);
 }
 
 /*
@@ -120,6 +103,9 @@ static bool region_exact(uint8_t slot, uintptr_t lo, uintptr_t hi,
 	uint32_t  srd;
 
 	l = log2_cover(lo, hi - lo, &rbase);
+	if (hi - rbase > ((uintptr_t)1u << l)) {
+		return false;
+	}
 	if (rbase == lo && hi - lo == ((uintptr_t)1u << l)) {
 		region_write(slot, rbase, l, attr);
 		return true;
@@ -175,27 +161,17 @@ static void program_static_user(void)
 	extern uint8_t _ulmk_user_text_end[];
 	extern uint8_t _ulmk_user_ram_start[];
 	extern uint8_t _ulmk_user_pool_start[];
-	extern uintptr_t _ulmk_mem_periph_base[];
-	extern uintptr_t _ulmk_mem_periph_end[];
 
 	uintptr_t utext_lo = (uintptr_t)_ulmk_user_text_start;
 	uintptr_t utext_hi = (uintptr_t)_ulmk_user_text_end;
 	uintptr_t uram_lo  = (uintptr_t)_ulmk_user_ram_start;
 	uintptr_t uram_hi  = (uintptr_t)_ulmk_user_pool_start;
-	uintptr_t mmio_lo  = (uintptr_t)_ulmk_mem_periph_base;
-	uintptr_t mmio_hi  = (uintptr_t)_ulmk_mem_periph_end;
 
 	static_range(ULMK_ARCH_MPU_UTEXT, utext_lo, utext_hi,
 		     RASR_AP_RO_ANY | RASR_MEM_NORMAL);
 	/* User .data/.bss only; the pool above it is kernel heap (areas). */
 	static_range(ULMK_ARCH_MPU_URAM, uram_lo, uram_hi,
 		     RASR_AP_RW_ANY | RASR_XN | RASR_MEM_NORMAL);
-
-	if (mmio_hi > mmio_lo)
-		region_program(ULMK_ARCH_MPU_MMIO, mmio_lo, mmio_hi - mmio_lo,
-			       RASR_AP_RW_ANY | RASR_XN | RASR_MEM_DEVICE);
-	else
-		region_disable(ULMK_ARCH_MPU_MMIO);
 }
 
 void ulmk_arch_mpu_init(void)
@@ -245,8 +221,7 @@ void ulmk_arch_mpu_configure(uint8_t prs, const ulmk_arch_region_t *regions,
 
 #define MPU_FREE_SLOTS	(((1u << ULMK_ARCH_MPU_REGIONS) - 1u) & \
 			 ~((1u << ULMK_ARCH_MPU_UTEXT) | \
-			   (1u << ULMK_ARCH_MPU_URAM) | \
-			   (1u << ULMK_ARCH_MPU_MMIO)))
+			   (1u << ULMK_ARCH_MPU_URAM)))
 
 /*
  * Single core.  @g_mpu_pinned is the key: the TCB's own pinned list, so the
@@ -273,7 +248,14 @@ static bool covered_by_uram(const ulmk_arch_region_t *r)
 	extern uint8_t _ulmk_user_pool_start[];
 
 	return r->base >= (uintptr_t)_ulmk_user_ram_start &&
-	       r->base + r->size <= (uintptr_t)_ulmk_user_pool_start;
+	       r->base < (uintptr_t)_ulmk_user_pool_start &&
+	       r->size <= (uintptr_t)_ulmk_user_pool_start - r->base;
+}
+
+static bool region_valid(const ulmk_arch_region_t *r)
+{
+	return r->size >= 32u && !(r->size & (r->size - 1u)) &&
+	       !(r->base & (r->size - 1u));
 }
 
 void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
@@ -283,12 +265,11 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 	uint8_t  slot;
 	uint8_t  i;
 
-	/*
-	 * Kernel threads run privileged under PRIVDEFENA and never touch user
-	 * memory: leave the windows, but forget the owner so the next user
-	 * thread (even the same one) is rebuilt against its current areas.
-	 */
 	if (prs == ULMK_ARCH_PRS_KERNEL) {
+		if (g_mpu_dyn) {
+			ulmk_arch_mpu_flush();
+			g_mpu_dyn = 0u;
+		}
 		g_mpu_pinned = NULL;
 		return;
 	}
@@ -306,12 +287,19 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 			region_disable(slot);
 	}
 	for (i = 0u; regions && i < count && free; i++) {
-		if (regions[i].size == 0u || covered_by_uram(&regions[i]))
+		const ulmk_arch_region_t *r = &regions[i];
+
+		if (!r->size || covered_by_uram(r)) {
 			continue;
+		}
+		if (r->type != ULMK_REGION_STACK || !region_valid(r)) {
+			ulmk_kern_trap_panic();
+			return;
+		}
 		slot = top_slot(free);
 		free &= ~(1u << slot);
-		region_program(slot, regions[i].base, regions[i].size,
-			       perm_to_attr(regions[i].perms, regions[i].type));
+		region_write(slot, r->base, (uint32_t)__builtin_ctz(r->size),
+			     RASR_AP_RW_ANY | RASR_XN | RASR_MEM_NORMAL);
 	}
 	mpu_sync();
 
@@ -336,9 +324,10 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 	uint8_t  slot;
 	uint8_t  i;
 
-	if (!g_mpu_dyn || win->size < 32u || (win->size & (win->size - 1u)) ||
-	    (win->base & (win->size - 1u)))
+	if (!g_mpu_dyn || !(win->perms & ULMK_PERM_READ) ||
+	    (win->perms & ULMK_PERM_EXEC) || !region_valid(win)) {
 		return false;
+	}
 
 	/* The window is live yet the access faulted: a real violation. */
 	for (m = g_mpu_dyn; m; m &= m - 1u) {
@@ -357,8 +346,8 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 
 	/* Disable first: a half-written pair must never describe a region. */
 	region_disable(slot);
-	region_program(slot, win->base, win->size,
-		       perm_to_attr(win->perms, win->type));
+	region_write(slot, win->base, (uint32_t)__builtin_ctz(win->size),
+		     data_attr(win->perms, win->type));
 	mpu_sync();
 	return true;
 }
