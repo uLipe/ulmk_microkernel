@@ -757,9 +757,10 @@ void ulmk_tick_start(void);
 IPC/notif also expose timeout variants (`ulmk_ep_call_timeout`,
 `ulmk_notif_wait_timeout`) that share the same wheel.
 
-**TriCore SMP:** each core arms its own STM CMP0 tick and timing wheel
-(`ulmk_arch_timer_wheel_cpu` → `cpu_id`).  Remote enqueue still uses GPSR IPI
-for prompt wake.  RISC-V/ARM likewise keep a per-CPU wheel with a local tick.
+**SMP:** CPU0 owns the single wheel and the IPC wait queues. Secondary
+ticks can trigger local scheduling but never advance this clock. A remote
+timeout wakes its thread through an IPI to the affinity CPU. See the
+[SMP specification](smp_spec.md).
 
 ### Board timer wrapper
 

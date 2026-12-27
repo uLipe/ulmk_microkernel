@@ -19,6 +19,10 @@ Key properties:
 - **One ELF, per-thread mappings.** User text is RX and data is RW/NX.
   The root thread delegates [operation flags and board resource IDs](docs/api_spec.md#5-capabilities).
   A driver maps only the MMIO blocks it was assigned; clients use IPC.
+- **Userspace heap.** The SDK places blocks in a delegated `USER_HEAP`
+  bank. The kernel checks range claims, grants and revocation.
+- **[SMP ownership and benchmarks](docs/smp_spec.md).** Fixed CPU affinity,
+  per-CPU ready queues and hardware IPIs.
 - **Synchronous IPC.**  Caller blocks until server replies.  Priority
   inheritance prevents priority inversion.
 - **Component model.**  Each feature is a component: a directory with a

@@ -515,6 +515,11 @@ full kernel with their own source list.  To run them for the new arch:
 - Prefer one compare per CPU when the SoC exposes it (TriCore STM0/1/2).  Only
   if that is impossible should a port pin the wheel to one tick owner and wake
   remotes with IPI.  Idle must never run the scheduler or poll a soft mailbox.
+- SMP ports need coherent kernel RAM and lock-free aligned 32-bit loads and
+  stores with acquire/release ordering. Order RAM writes before the IPI
+  register write. Clear the source before draining, and implement a real
+  `ulmk_arch_ipi_pulse_self()` for work left after the drain budget.
+  See [SMP ownership](smp_spec.md).
 - Timer clock constants (e.g. STM Hz) belong in `board_config.h`, not kernel
   `config.cmake`.
 

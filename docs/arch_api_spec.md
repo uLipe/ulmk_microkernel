@@ -197,11 +197,13 @@ enough under SMP).  With `ENABLE_SMP=0`, `spin_lock`/`unlock` are no-ops and
 | TriCore | `CORE_ID`, CAS spin, GPSR soft IPI; TC275 Lite brings up CPU0+CPU1+CPU2 |
 | ARM | UP only — configure refuses `ENABLE_SMP` |
 
-Remote enqueue sets `ipi_pending` and `ulmk_sched_kick_pending()` sends the
-IPI via GPSR SETR (+ `INT_SRB` TRIG on TC27x); the ISR exit calls
-`ulmk_kern_ipi_from_isr`.  Each TriCore core also arms its own STM CMP0 tick
-and timing wheel (`ulmk_arch_timer_wheel_cpu` → `cpu_id`).  Idle must not
-drain a soft mailbox or call the scheduler.
+Each directed CPU pair has a [kernel request queue](smp_spec.md) in
+coherent RAM. Publish with release, then order RAM before the hardware
+doorbell (`ulmk_arch_send_ipi`). The receiver clears the source before
+`ulmk_kern_ipi_from_isr`, consumes with acquire and may request a fresh
+local interrupt via `ulmk_arch_ipi_pulse_self`. Pulses may coalesce;
+they are not message counts. Each TriCore core arms its own STM CMP0 tick.
+Idle must not drain a soft mailbox or call the scheduler.
 
 ### `ulmk_arch_cpu_halt`
 
@@ -217,8 +219,11 @@ Hard halt with interrupts disabled.  Used by the panic path.  Must not return.
 uint32_t ulmk_arch_cpu_clz(uint32_t val);
 ```
 
-Count leading zeros of `val`.  Used by the O(1) bitmap scheduler.  Implement
-with the native ISA instruction when available; fall back to a software loop.
+Count leading zeros of `val`. The bitmap scheduler calls this twice for
+a nonempty runqueue: first on the group mask, then on the selected word.
+Both inputs are nonzero. Use the native ISA instruction when available.
+On TriCore, `ulmk_arch_cpu_clz()` and `ulmk_arch_cpu_id()` are header
+inlines so neither needs a CALL/RET pair and an upper CSA.
 
 ---
 
@@ -437,12 +442,9 @@ uint32_t ulmk_arch_timer_wheel_cpu(void);
   (usually `ULMK_CONFIG_TICK_HZ`).  Called from `ulmk_tick_start()` and from
   each secondary CPU entry on arches with a per-hart timer.
 - `tick_ack` — clear/re-arm the compare from the tick ISR path.
-- `timer_wheel_cpu` — index of the timing wheel used by `ulmk_timer_add` /
-  `ulmk_timer_tick` on this hart.  Ports with a **per-CPU** hardware tick
-  (TriCore STM0/1/2, RISC-V CLINT `mtimecmp`) return `ulmk_arch_cpu_id()`.
-  Ports with a **shared** tick (ESP32-P4 SYSTIMER, only CPU0 armed) must
-  return `0` so secondary `ulmk_sleep_ms` / `notif_wait_timeout` still
-  expire; remote enqueue still uses IPI for a prompt wake.
+- `timer_wheel_cpu` — legacy hardware tick selector, not used by the
+  scheduler. CPU0 alone advances the software wheel, even on ports with
+  per-CPU hardware timers. Secondary ticks still run local exit dispatch.
 
 ### `ulmk_arch_irq_src_register`
 
@@ -694,8 +696,8 @@ port (`arch/tricore/`).  It is **not** part of the generic contract.
 Each core owns its STM module (`STM0`/`STM1`/`STM2` at `0xF0000000` /
 `0xF0000100` / `0xF0000200`) and arms CMP0 → `SRC_STMx_SR0` with TOS set to
 that CPU (TOS encoding: 0/1/2 for CPU0/1/2; 3=DMA).  Sharing STM0 CMP0+CMP1 across
-cores raced on silicon; per-core STM avoids that.  `ulmk_arch_timer_wheel_cpu()`
-returns `cpu_id`.  Remote ready threads still get a GPSR IPI for prompt
+cores raced on silicon; per-core STM avoids that. Only STM0 advances IPC
+timeouts. Remote ready threads still get a GPSR IPI for prompt
 preemption.  QEMU TriCore builds remain UP (`NUM_CPU=1`); silicon SMP uses
 `ulmk_boards` with `ULMK_ARCH_NUM_CPU=3` and `--enable-smp`.
 
