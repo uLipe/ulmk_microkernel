@@ -315,9 +315,10 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
                          uint8_t prs);
 ```
 
-Fast domain switch at context switch time.  Must be as cheap as possible; on
-architectures that support it (e.g., TriCore `PSW.PRS` field), this is a
-single register write.
+Install the incoming thread's pinned regions and invalidate the previous
+thread's dynamic windows before returning to userspace. A protection set
+selector alone is insufficient when threads share the same hardware set.
+The static layout contains no blanket MMIO permission.
 
 ### `ulmk_arch_mpu_load` / `ulmk_arch_mpu_flush` — lazy windows
 
@@ -343,6 +344,7 @@ constants from `arch_config.h`:
 | `ULMK_ARCH_MPU_WIN_POW2` | 1: windows are naturally aligned powers of two (NAPOT PMP, ARMv7-M) |
 | `ULMK_ARCH_MPU_WIN_MIN` | Smallest window / alignment granule |
 | `ULMK_ARCH_MPU_WIN_MAX` | Optional.  Largest window per load; a larger area is loaded as the `WIN_MAX` stretch around the fault address (one 4 KiB page for Sv32) |
+| `ULMK_ARCH_MPU_EAGER_PHYS` | Optional. Without a reliable fault address, pin one physical area instead of the stack. Requires static stack coverage. Update the pin on map, switch and revoke. |
 
 ### `ulmk_arch_mpu_addr_permitted`
 
@@ -817,13 +819,11 @@ This section documents implementation decisions specific to the RISC-V RV32 port
 
 ### PMP layout
 
-Static slots (NAPOT): kernel exec, kernel RAM, user text, user RAM, MMIO.
-Dynamic slots (`ULMK_ARCH_PMP_USER_BASE`+): per-thread regions from
-`ulmk_arch_mpu_switch()`.  `boards/*/memory.ld` must export
-`_ulmk_mem_*` symbols for region bounds.
-
-On trap entry the port switches to the kernel PMP layout, then restores the
-current thread layout before `mret`.
+Unlocked entries constrain U-mode, not the M-mode kernel. Static entries
+cover user text (RX, TOR) and user data (RW, TOR by default). The stack
+is pinned. The remaining unreserved slots cache per-thread NAPOT windows
+on first touch, including delegated MMIO. No static entry opens PERIPH.
+Switching threads invalidates the outgoing thread's dynamic windows.
 
 ### IRQ backends
 
@@ -831,8 +831,8 @@ current thread layout before `mret`.
 SoC base addresses are **board** symbols in `board_config.h` (`ULMK_BOARD_*`);
 `arch_config.h` applies architecture-standard offsets only.
 
-Timer drivers must use **MMIO** (`ulmk_mem_map` with `ULMK_MMAP_PERIPH`), not
-the `time` CSR (inaccessible from U-mode).
+Timer drivers use a delegated **MMIO** resource (`ulmk_mem_map_resource`),
+not the `time` CSR (inaccessible from U-mode on this board).
 
 ### Preemption from interrupt
 

@@ -103,11 +103,14 @@ typedef struct {
     ulmk_privilege_t privilege;   /* ULMK_PRIV_USER or ULMK_PRIV_DRIVER */
     uint32_t       caps;        /* ULMK_CAP_INHERIT (0), ULMK_CAP_NONE, or a mask */
     uint8_t        cpu;         /* permanent affinity; 0 = CPU0 */
+    uint64_t       resource_mask; /* bit n selects board resource ID n */
 } ulmk_thread_attr_t;
 ```
 
 Always declare `ulmk_thread_attr_t attr = {0}` before setting individual fields:
-`caps == 0` is `ULMK_CAP_INHERIT`, the safe default (see §5).
+leaving both masks zero requests **full inheritance**. Set `caps` to
+`ULMK_CAP_NONE` to start with no capabilities (see §5). Rebuild applications
+and the SDK together: the new field changes the thread attribute ABI.
 
 ### Boot information
 
@@ -183,30 +186,38 @@ threads run at `ULMK_PRIV_DRIVER`.  Untrusted application threads use
 
 ## 5. Capabilities
 
-Capabilities are a bitmask in the TCB.  Checked by the syscall router before
-privileged operations.
+The root thread governs delegation of the chip resources available at boot.
+It starts at `ULMK_PRIV_DRIVER` with all defined operation flags and the
+resource IDs reported by the board after probing (none without a resource
+catalogue). The kernel copies this mask into the root TCB before userspace
+runs. Subsequent creation checks the immediate creator's TCB, not the
+userspace copy of the boot information.
 
-The root thread starts with `ULMK_CAP_ALL` and no areas: like every user
-thread it reaches user text and user `.data`/`.bss` statically, and maps
-heap, MMIO or shared windows through `ulmk_mem_map()` (see §9).  Every other
-thread derives from its creator, and never holds more than the creator:
+| `attr.caps` | `attr.resource_mask` | Operation flags | Resource IDs | Inherited areas |
+|-------------|----------------------|-----------------|--------------|-----------------|
+| `ULMK_CAP_INHERIT` (0) | 0 | creator's | creator's | creator's |
+| `ULMK_CAP_INHERIT` (0) | nonzero subset | creator's | requested | none |
+| explicit flag mask | subset or 0 | mask ∩ creator's | requested | none |
+| `ULMK_CAP_NONE` | 0 | none | none | none |
 
-| `attr.caps` | Capabilities | Memory areas |
-|-------------|--------------|--------------|
-| `ULMK_CAP_INHERIT` (0) | all of the creator's | all of the creator's |
-| mask | mask ∩ creator's | none — grant them with `ulmk_mem_grant()` |
-| `ULMK_CAP_NONE` | none | none |
+Unknown flags, `ULMK_CAP_NONE` combined with any flag or resource, and IDs
+outside the creator's mask reject the entire creation. Checking the two
+masks takes constant time; copying inherited areas is a separate operation.
+Resource IDs constrain both delegation and physical mappings (§9). An ID
+alone does not install a mapping. A `USER` child never inherits MMIO areas,
+even with full inheritance. Use explicit masks for drivers and `ULMK_CAP_NONE`
+for clients that need only IPC.
 
 | Constant | Bit | Operation gated |
 |----------|-----|----------------|
 | `ULMK_CAP_SPAWN` | 0 | `ulmk_thread_create()` |
 | `ULMK_CAP_KILL` | 1 | `ulmk_thread_kill()` |
 | `ULMK_CAP_IRQ` | 2 | `ulmk_irq_bind()`, `ulmk_irq_bind_hw()`, `ulmk_irq_attach()`, `ulmk_irq_attach_hw()`, `ulmk_irq_detach()`, `ulmk_irq_enable()`, `ulmk_irq_disable()`, `ulmk_irq_ack()` |
-| `ULMK_CAP_MAP_PERIPH` | 3 | `ulmk_mem_map()` with `ULMK_MMAP_PERIPH` |
+| `ULMK_CAP_MAP_PERIPH` | 3 | MMIO mappings; requires `DRIVER` and the device ID |
 | `ULMK_CAP_GRANT_CAP` | 4 | `ulmk_cap_grant()` |
-| `ULMK_CAP_MAP_SHARED` | 5 | `ulmk_mem_map()` with `ULMK_MMAP_SHARED` |
+| `ULMK_CAP_MAP_SHARED` | 5 | Physical RAM mappings; requires the bank ID |
 | `ULMK_CAP_HEAP` | 6 | `ulmk_mem_map()` with `ULMK_MMAP_ANON`, `ulmk_malloc()` |
-| `ULMK_CAP_ALL` | 0xFF | All capabilities; initial value of the root thread |
+| `ULMK_CAP_ALL` | 0x7F | All defined operation flags, not a resource mask |
 
 ---
 
@@ -244,10 +255,12 @@ Allocates a TCB and a stack of `attr->stack_size` bytes from the user pool,
 initialises the CSA chain to start at `attr->entry(attr->arg)`, and makes the
 thread runnable.
 
-**Requires:** `ULMK_CAP_SPAWN`.
+**Requires:** `ULMK_PRIV_DRIVER` and `ULMK_CAP_SPAWN`. The syscall router
+returns `ULMK_EPERM` cast to a TID if either is missing.
 
-Returns the new TID, or `ULMK_TID_INVALID` on failure (`ULMK_ENOMEM`, `ULMK_ENOSPC`,
-`ULMK_EPERM`).
+Returns the new TID, or `ULMK_TID_INVALID` for invalid attributes or allocation
+failure. Only `USER` and `DRIVER` children are permitted, never above the
+creator's privilege. See §5 for capability and resource inheritance.
 
 ---
 
@@ -484,15 +497,18 @@ Frees the notification object.  Threads blocked on it are woken with
 ### Areas and lazy MPU programming
 
 Each thread owns a sorted set of *areas* — `[base, base + size)` with
-`ULMK_PERM_*` bits — kept in kernel memory.  `ulmk_mem_map()`,
-`ulmk_malloc()` and `ulmk_mem_grant()` only record an area; none of them
-touches the MPU/PMP.
+`ULMK_PERM_*` bits — kept in kernel memory. User text is RX, static data and
+the current stack are RW/NX. There is no static user peripheral aperture.
+On first touch the kernel looks up the fault address in the current thread's
+areas, loads a window contained in the matching area and retries the access.
+Absent or insufficient permissions trigger the normal thread fault policy.
+Switching to another thread drops these dynamic windows.
 
-The MPU holds a few static windows (user text, user `.data`/`.bss`, MMIO) plus
-the running thread's stack.  Any other access faults; the kernel looks the
-address up in the current thread's areas and, if one grants the access, loads a
-window for it and resumes the thread.  Otherwise the thread is killed with the
-usual fault policy.  Kernel mode bypasses the MPU entirely.
+The four-DPR TriCore emulator cannot report the fault address reliably.
+It pins **one** physical area per thread at map/switch time and rejects a
+second simultaneous physical mapping. Its stack and heap share the static
+RAM window; test heap isolation on silicon. TC275 has a separate stack
+window and twelve on-demand DPRs.
 
 A grant derives the target's area from the granter's.  Revoking, unmapping or
 freeing an area removes everything derived from it, in any thread.  A thread
@@ -513,18 +529,31 @@ block and revokes every grant made from it.
 
 ---
 
-### `ulmk_mem_map`
+### `ulmk_mem_map_resource` / `ulmk_mem_map`
 
 ```c
+void *ulmk_mem_map_resource(uint32_t id, uint32_t perms);
 void *ulmk_mem_map(void *hint, size_t size, uint32_t perms, uint32_t flags);
 ```
 
-Maps a memory region.  Flags:
+Prefer `ulmk_mem_map_resource()` for hardware. The kernel checks the ID
+against the caller's mask before indexing the immutable DTS table, then
+selects the operation flag from the resource kind. The lookup takes O(1);
+area insertion and fault lookup still traverse the thread's area list.
+The result is the physical base of the complete block, or `NULL` on error.
+Use `ULMK_PERM_READ` or `ULMK_PERM_READ | ULMK_PERM_WRITE`. Dynamic mappings
+are never executable. A physical mapping fails without a resource catalogue.
+
+`ulmk_mem_map()` accepts exactly one flag. Address-based physical requests
+must be aligned to the port's mapping granule, fit entirely in one delegated
+block and match its kind. This compatibility path searches the caller's
+resource mask; adjacent devices never form a single mapping.
 
 | Flag | Meaning |
 |------|---------|
 | `ULMK_MMAP_ANON` | Private block from the kernel heap (requires `ULMK_CAP_HEAP`) |
-| `ULMK_MMAP_PERIPH` | Map a peripheral MMIO region (requires `ULMK_CAP_MAP_PERIPH`) |
+| `ULMK_MMAP_RESOURCE` | Whole resource by ID (`hint` = ID, `size` = 0); used by `ulmk_mem_map_resource()` |
+| `ULMK_MMAP_PERIPH` | Map MMIO (`ULMK_PRIV_DRIVER` and `ULMK_CAP_MAP_PERIPH`) |
 | `ULMK_MMAP_SHARED` | Map a fixed physical window (SDRAM, framebuffer, …); requires `ULMK_CAP_MAP_SHARED`. Arch MPU uses `ULMK_REGION_SHARED` (ARMv7-M: Normal WB non-shareable for FMC/LTDC — clean D-cache before LTDC/DMA; not `ULMK_MMAP_PERIPH`) |
 
 ---
@@ -560,8 +589,12 @@ Unmaps a previously mapped region.
 int ulmk_mem_grant(void *addr, size_t size, ulmk_tid_t target, uint32_t perms);
 ```
 
-Grants access to a memory region to `target` thread with the specified
-permissions.  Used to share large buffers between components without copying.
+Derives an area with the intersection of the requested and source permissions.
+Write-only and executable grants are rejected. For physical areas the target
+must already hold the resource ID and required operation flag; MMIO additionally
+requires `DRIVER`. A grant never delegates a new device ID. Anonymous buffers
+can be granted to IPC clients without granting heap or hardware capabilities.
+Revocation removes the derived mapping, not an independently held resource ID.
 
 ---
 
@@ -640,12 +673,13 @@ int ulmk_irq_detach(uint8_t srpn);
 Register a userspace ISR fast-path callback.  **Opt-in** via
 `ULMK_CONFIG_IRQ_ATTACH=1` (default **0**).  When the feature is compiled out,
 `attach` / `attach_hw` / `detach` return `ULMK_ENOTSUP` (as a negative word for
-the attach helpers).  Enabling this opens a trusted ISR path into userspace —
-product responsibility.
+the attach helpers). Only enable this for trusted drivers: a callback runs
+under the kernel memory map and is not confined by the driver's resource
+mask. Use bind + notification for isolated userspace IRQ handling.
 
 On success a notification object owned by the binding is returned (bit 0); the
-caller may `ulmk_notif_wait` on it.  When the IRQ fires the kernel invokes
-`fn(data)` under the registering thread's memory map:
+caller may `ulmk_notif_wait` on it. When the IRQ fires the kernel invokes
+`fn(data)` in interrupt context:
 
 - return `true` — kernel acknowledges the source and signals the notif (even
   if no waiter is present);
@@ -738,7 +772,7 @@ renumbering.  Router upper bound: `ULMK_SYS_MAX = 128`.
 
 | Nr | Symbol | Privilege / cap | API |
 |----|--------|-----------------|-----|
-| 1 | `ULMK_SYS_MMAP` | `CAP_HEAP` / `CAP_MAP_PERIPH` / `CAP_MAP_SHARED` per flag | `ulmk_mem_map`, `ulmk_malloc` |
+| 1 | `ULMK_SYS_MMAP` | `CAP_HEAP` or delegated ID + operation flag per kind | `ulmk_mem_map_resource`, `ulmk_mem_map`, `ulmk_malloc` |
 | 2 | `ULMK_SYS_MUNMAP` | owner | `ulmk_mem_unmap`, `ulmk_free` |
 | 3 | `ULMK_SYS_MEM_GRANT` | owner | `ulmk_mem_grant` |
 | 4–6 | `ULMK_SYS_DCACHE_*` | DRIVER | `ulmk_dcache_clean` / `_invalidate` / `_clean_invalidate` |
@@ -816,14 +850,22 @@ return `ULMK_ENOTSUP` from the kernel handlers.
 int ulmk_cap_grant(ulmk_tid_t target, uint32_t caps);
 ```
 
-Grants the capability bits in `caps` to `target`.  The caller must itself hold
-`ULMK_CAP_GRANT_CAP`.  The root thread starts with `ULMK_CAP_ALL`.
+Grants operation flags only. The caller must run at `ULMK_PRIV_DRIVER` and
+hold `ULMK_CAP_GRANT_CAP` and every requested bit. An unknown or missing bit
+returns `ULMK_EPERM` without granting any flags. A grant changes neither the
+target's privilege level nor its resource mask.
 
-Typical boot pattern:
+For a driver that needs a device from its first instruction, set both fields
+before creation. Use `ulmk_cap_grant()` only for later operation changes:
 
 ```c
+driver_attr.privilege = ULMK_PRIV_DRIVER;
+driver_attr.caps = ULMK_CAP_MAP_PERIPH;
+driver_attr.resource_mask = UINT64_C(1) << ULMK_RESOURCE_ID_CONSOLE;
 ulmk_tid_t driver = ulmk_thread_create(&driver_attr);
-ulmk_cap_grant(driver, ULMK_CAP_IRQ | ULMK_CAP_MAP_PERIPH);
+if (driver == ULMK_TID_INVALID) {
+    ulmk_thread_exit();
+}
 ```
 
 ---

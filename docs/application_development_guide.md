@@ -275,15 +275,10 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 
     /*
      * 2. Components, in dependency order.
-     *    Each *_init() creates its endpoint and spawns its service thread.
+     *    Each driver passes operation flags and resource IDs at spawn.
      */
     my_driver_init();
     my_app_init(info);
-
-    /*
-     * 3. Optionally delegate capabilities before exiting.
-     */
-    /* ulmk_cap_grant(driver_tid, ULMK_CAP_IRQ | ULMK_CAP_MAP_PERIPH); */
 
     ulmk_thread_exit();
 }
@@ -293,8 +288,9 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 
 ## 5. Memory: Capabilities, Areas and the Heap
 
-A thread's capabilities and memory come from the thread that created it, and
-never exceed what the creator holds.  `attr.caps` selects how:
+The root thread decides which chip resources to delegate. Each new thread
+starts with at most what its creator holds. Set `attr.caps` for operations
+and `attr.resource_mask` for board resource IDs:
 
 ```c
 ulmk_thread_attr_t attr = {0};
@@ -307,14 +303,24 @@ attr.caps       = ULMK_CAP_HEAP | ULMK_CAP_IRQ;  /* listed caps, no areas */
 ulmk_tid_t tid = ulmk_thread_create(&attr);
 ```
 
-- `ULMK_CAP_INHERIT` (0, the `{0}` default): every capability and every memory
-  area of the creator.
-- A mask: those capabilities the creator holds, and no areas.
-- `ULMK_CAP_NONE`: nothing at all.
+- Both fields zero: inherit all operation flags, resource IDs and memory
+  areas from the creator, except that `USER` never inherits MMIO mappings.
+- Nonzero `resource_mask`: select only IDs held by the creator. With
+  `caps == ULMK_CAP_INHERIT`, keep all operation flags but inherit no areas.
+- Explicit operation flags: keep only those the creator holds. No areas
+  are copied, and a zero resource mask selects no IDs.
+- `ULMK_CAP_NONE`: no flags, IDs or inherited areas. Leave `resource_mask` zero.
 
-Allocate private memory with `ulmk_malloc()` (needs `ULMK_CAP_HEAP`).  Every
-call is a syscall that records one area for the caller; nothing is programmed
-into the MPU until the thread first touches the block:
+The mask controls which IDs a thread can map or pass on. A driver must
+also hold `ULMK_CAP_MAP_PERIPH` and map the device in its own thread.
+`ulmk_cap_grant()` can add operation flags, not IDs. A physical memory grant
+cannot give a thread access to a device it was not assigned.
+See [API §5](api_spec.md#5-capabilities).
+
+Allocate private memory with `ulmk_malloc()` (needs `ULMK_CAP_HEAP`). Every
+call is a syscall that records one area for the caller. On hardware the
+first access loads the window. The four-DPR TriCore emulator shares a
+static pool and cannot demonstrate heap isolation.
 
 ```c
 uint8_t *buf = ulmk_malloc(4096);
@@ -732,21 +738,15 @@ void     gpio_set(uint8_t pin, int val);
 
 ### gpio_driver/src/gpio_driver.c
 
-The server thread must map the GPIO peripheral region before accessing it.
-`ulmk_mem_map()` with `ULMK_MMAP_PERIPH` requires `ULMK_CAP_MAP_PERIPH`; the root
-thread grants this capability to the driver thread before it starts.
+This example assumes a board that assigns `P00` to the GPIO server. On the
+TC275 Lite BSP the pinmux server already owns PORT registers, so use its IPC
+interface instead of creating a second owner. The root selects the operation
+and the device when creating the server; the client needs neither.
 
 ```c
 #include <gpio_driver.h>
 #include <ulmk/microkernel.h>
-
-/*
- * TC2xx/TC3xx PORT20 output register — AURIX peripheral base 0xF003A000.
- * Size covers the full port register block (one page, 4 KB).
- * Adjust base address and size for your target.
- */
-#define GPIO_PERIPH_BASE  0xF003A000u
-#define GPIO_PERIPH_SIZE  0x1000u      /* 4 KB */
+#include <ulmk/resources.h>
 
 #define MSG_GPIO_SET  1u
 
@@ -758,20 +758,13 @@ static void gpio_server(void *arg)
     ulmk_msg_t msg;
     ulmk_tid_t sender;
 
-    /*
-     * Map the peripheral region into this thread's address space.
-     * Must be done here (inside the thread), not in gpio_driver_init(),
-     * because ulmk_mem_map with ULMK_MMAP_PERIPH operates on the calling thread's
-     * MPU context.
-     */
-    g_port = ulmk_mem_map((void *)GPIO_PERIPH_BASE, GPIO_PERIPH_SIZE,
-                        ULMK_PERM_READ | ULMK_PERM_WRITE,
-                        ULMK_MMAP_PERIPH);
+    g_port = ulmk_mem_map_resource(ULMK_RESOURCE_ID_P00,
+                                  ULMK_PERM_READ | ULMK_PERM_WRITE);
 
     (void)arg;
     for (;;) {
         ulmk_ep_recv(g_ep, &msg, &sender);
-        if (msg.label == MSG_GPIO_SET && g_port) {
+        if (msg.label == MSG_GPIO_SET && g_port && msg.words[0] < 16u) {
             if (msg.words[1])
                 *g_port |= (1u << msg.words[0]);
             else
@@ -792,6 +785,8 @@ ulmk_tid_t gpio_driver_init(void)
     ulmk_thread_attr_t attr = {
         .name = "gpio", .entry = gpio_server, .arg = NULL,
         .priority = 5, .stack_size = 512, .privilege = ULMK_PRIV_DRIVER,
+        .caps = ULMK_CAP_MAP_PERIPH,
+        .resource_mask = UINT64_C(1) << ULMK_RESOURCE_ID_P00,
     };
     return ulmk_thread_create(&attr);
 }
@@ -839,17 +834,14 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
     board_services_init(info);
 
-    /*
-     * gpio_driver_init() creates the endpoint and spawns the server thread.
-     * The server maps its peripheral region on its own, but it needs
-     * ULMK_CAP_MAP_PERIPH to do so — grant it before the thread runs.
-     */
-    ulmk_tid_t gpio_tid = gpio_driver_init();
-    ulmk_cap_grant(gpio_tid, ULMK_CAP_MAP_PERIPH);
+    if (gpio_driver_init() == ULMK_TID_INVALID) {
+        ulmk_thread_exit();
+    }
 
     ulmk_thread_attr_t attr = {
         .name = "blink", .entry = blink_task, .arg = NULL,
-        .priority = 20, .stack_size = 512, .privilege = ULMK_PRIV_DRIVER,
+        .priority = 20, .stack_size = 512, .privilege = ULMK_PRIV_USER,
+        .caps = ULMK_CAP_NONE,
     };
     ulmk_thread_create(&attr);
 

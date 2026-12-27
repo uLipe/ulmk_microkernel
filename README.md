@@ -16,8 +16,9 @@ priority inheritance.
 
 Key properties:
 
-- **One ELF, MPU isolation.**  All components link into a single binary.
-  The hardware MPU enforces data domain boundaries between threads.
+- **One ELF, per-thread mappings.** User text is RX and data is RW/NX.
+  The root thread delegates [operation flags and board resource IDs](docs/api_spec.md#5-capabilities).
+  A driver maps only the MMIO blocks it was assigned; clients use IPC.
 - **Synchronous IPC.**  Caller blocks until server replies.  Priority
   inheritance prevents priority inversion.
 - **Component model.**  Each feature is a component: a directory with a
@@ -41,8 +42,9 @@ userspace (`ulmk_root_thread`, board services, components).
 The request/reply between the application and the UART driver is only the
 logical view: the message travels through endpoint E1 in the kernel, and the
 UART interrupt reaches the driver as a bit on notification N1.  Applications
-hold only the capabilities they were granted; the MPU keeps each thread inside
-its own areas even though everything links into one ELF.
+can share static user data. A pointer alone does not transfer a physical
+mapping. See the [memory API](docs/api_spec.md#9-memory-api) for the mapping
+rules and the limitations of the four-DPR TriCore emulator.
 
 ---
 

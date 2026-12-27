@@ -34,15 +34,16 @@ every entry describes what the current U-mode thread may touch.
 
 | Slot | Macro | Contents |
 |---|---|---|
-| 2 | `ULMK_ARCH_PMP_UTEXT` | user text, RX, NAPOT |
-| 3 (+2 with `ULMK_ARCH_PMP_URAM_TOR`) | `ULMK_ARCH_PMP_URAM` | user `.data`/`.bss` up to `_ulmk_user_pool_start`, RW |
-| 4 | `ULMK_ARCH_PMP_MMIO` | PERIPH window, RW, NAPOT |
+| 1–2 | `ULMK_ARCH_PMP_UTEXT` | user text, RX, TOR |
+| 3–4 | `ULMK_ARCH_PMP_URAM` | user `.data`/`.bss` up to `_ulmk_user_pool_start`, RW, TOR by default |
 | remaining | — | pinned stack first, then the dynamic ring (round-robin eviction) |
 | `ULMK_ARCH_PMP_TEMP0/1` | — | short-lived kernel mappings (`ulmk_arch_pmp_map_temp`) |
 
-Slots 0/1 are free unless a board reserves them through
-`ULMK_ARCH_PMP_RESERVED_MASK` / `ULMK_CONFIG_BOARD_PMP_EXTRA`.  Windows are
-NAPOT, so `ULMK_ARCH_MPU_WIN_POW2=1` and an access fault is mcause 1/5/7.
+The table uses the default slot numbers. Slot 0 is available unless the
+board reserves it through `ULMK_ARCH_PMP_RESERVED_MASK`. Dynamic windows,
+including MMIO, are NAPOT and must fit entirely inside the area. There is
+no global PERIPH entry. `ULMK_ARCH_MPU_WIN_POW2=1`; an access fault is
+mcause 1/5/7.
 
 ### Sv32 (`mmu_sv32.c`) — protection only
 
@@ -55,16 +56,16 @@ untranslated and `medeleg=0` routes page faults (mcause 12/13/15, address in
   tables, all static and 4 KiB aligned.  Harts never share a table, so a
   flush is local; the SMP shootdown reuses the PMP path
   (`mem_settle` → `xcall` → `ulmk_arch_mpu_flush`).
-- **Static map, built once per hart:** user text RX, user RAM
-  (`[_ulmk_user_ram_start, _ulmk_user_pool_start)`) RW, PERIPH RW as 4 MiB
-  megapages where aligned.
+- **Static map, built once per hart:** user text RX and user RAM
+  (`[_ulmk_user_ram_start, _ulmk_user_pool_start)`) RW. MMIO is dynamic;
+  a board must delegate whole pages, not sub-page register ranges.
 - **Switch:** maps the pinned stack; a different thread also drops the
   dynamic pages.
 - **Fault:** loads one 4 KiB page into a ring of `ULMK_ARCH_SV32_DYN_MAX`
   entries, evicting round-robin with a single `sfence.vma`.  L2 tables used
   only by dynamic pages are released on flush.
 - **Leaf PTEs** always carry U|A|D (no A/D fault traffic).  W alone is a
-  reserved encoding, so a write-only area maps as R|W.
+  reserved encoding, so write-only requests are rejected.
 - **PMP** keeps a single catch-all entry (NAPOT, RWX): with any PMP entry
   implemented, U-mode accesses that match none are denied, page tables or
   not.  `ULMK_CONFIG_BOARD_PMP_EXTRA` is rejected with the MMU.
