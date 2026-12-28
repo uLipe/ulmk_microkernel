@@ -9,6 +9,7 @@
 #include <kernel/include/ulmk_printk.h>
 
 #define EXPECTED_ARG	((void *)0xC0FFEE42u)
+#define CSA_LINK_MASK	0x000fffffu
 
 static volatile uintptr_t g_ctx_early_result;
 extern uint32_t csa_ctx_passes;
@@ -27,6 +28,9 @@ static void worker_fn(void *arg)
 
 void csa_ctx_run_early(void)
 {
+	volatile uint32_t *lower;
+	uint32_t link;
+
 	g_ctx_early_result = 0u;
 
 	ulmk_arch_ctx_init(&g_ctx_worker,
@@ -44,7 +48,20 @@ void csa_ctx_run_early(void)
 		ulmk_printk("ctx_early_tricore: early arg pass — FAIL\n");
 	}
 
+	/*
+	 * SDK mem_isolation: the recycled link 0x3fd70102 carried UL into
+	 * a fresh lower context, causing CTYP on RSLCX. Inspect the saved
+	 * lower -> upper link before any further CALL can reuse that CSA.
+	 */
+	link = g_ctx_worker.pcxi;
+	lower = (volatile uint32_t *)(((link & 0xf0000u) << 12) |
+				     ((link & 0xffffu) << 6));
+	link = lower[0] & CSA_LINK_MASK;
 	ulmk_arch_ctx_free(&g_ctx_worker);
+	if (!link || lower[0] != link) {
+		ulmk_printk("ctx_early_tricore: recycled CSA flags — FAIL\n");
+		return;
+	}
 	g_ctx_early_result = 0u;
 	ulmk_arch_ctx_init(&g_ctx_worker,
 			    worker_fn,

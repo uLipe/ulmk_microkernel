@@ -133,6 +133,7 @@ uint32_t ulmk_arch_cycle_read(void)
  *   link = ((addr >> 12) & 0x70000) | ((addr >> 6) & 0xFFFF)
  * ========================================================================= */
 
+#define UL_CSA_LINK_MASK	0x000fffffu	/* PCXS and PCXO only */
 #define UL_CSA_UL_FLAG		(1u << 20)	/* upper-context flag in link */
 
 static inline uint32_t *csa_link_to_addr(uint32_t link)
@@ -288,20 +289,6 @@ void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
  * mtcr PCXI in asm; this helper is gone from the hot path.
  */
 
-static uint32_t csa_chain_tail_link(uint32_t head_link)
-{
-	uint32_t link = head_link;
-	uint32_t next;
-
-	while (link != 0u) {
-		next = csa_link_to_addr(link)[0] & 0x7FFFFu;
-		if (next == 0u)
-			return link;
-		link = next;
-	}
-	return 0u;
-}
-
 /*
  * Return the saved CSA chain to FCX (cold path — thread kill/exit).
  *
@@ -315,24 +302,29 @@ static uint32_t csa_chain_tail_link(uint32_t head_link)
 void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx)
 {
 	uint32_t  head_link;
-	uint32_t  tail_link;
+	uint32_t  next;
 	uint32_t *tail_frame;
 	uint32_t  fcx;
 
-	if (!ctx || ctx->pcxi == 0u)
+	if (!ctx || !(ctx->pcxi & UL_CSA_LINK_MASK)) {
 		return;
+	}
 
-	head_link = ctx->pcxi;
+	head_link = ctx->pcxi & UL_CSA_LINK_MASK;
 	ctx->pcxi = 0u;
 
-	tail_link = csa_chain_tail_link(head_link);
-	if (tail_link == 0u)
-		return;
-
-	tail_frame = csa_link_to_addr(tail_link);
+	/*
+	 * FCX links are addresses, not saved PCXI values. A stale UL can
+	 * otherwise turn a new thread's lower context into an upper one.
+	 */
+	tail_frame = csa_link_to_addr(head_link);
+	while ((next = tail_frame[0] & UL_CSA_LINK_MASK) != 0u) {
+		tail_frame[0] = next;
+		tail_frame = csa_link_to_addr(next);
+	}
 
 	__asm__ volatile("mfcr %0, 0xFE38" : "=d"(fcx));
-	tail_frame[0] = fcx;
+	tail_frame[0] = fcx & UL_CSA_LINK_MASK;
 	__asm__ volatile("dsync" ::: "memory");
 	__asm__ volatile("mtcr 0xFE38, %0" :: "d"(head_link));
 	__asm__ volatile("isync" ::: "memory");

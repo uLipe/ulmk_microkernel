@@ -709,16 +709,20 @@ typedef struct {
 } ulmk_arch_ctx_t;
 ```
 
-`pcxi` is the PCXI register value encoding a two-frame CSA chain:
-
-After every context save (cooperative switch or ISR preempt), assembly stores
-`pcxi` then calls `ulmk_arch_ctx_post_save()` — an O(1) sync (head link read +
-`dsync`).  Thread destroy walks the chain in `ulmk_arch_ctx_free()` (cold O(d)).
+`pcxi` holds the tagged head of a saved chain. A fresh thread needs two
+frames. The switch path exchanges the heads with a `dsync` in assembly,
+independent of the chain depth.
 
 ```
 pcxi → lower-context CSA (UL=0, saved by SVLCX)
       → upper-context CSA (UL=1, saved by hardware on CALL/trap/ISR)
 ```
+
+`ulmk_arch_ctx_free()` walks the terminated thread's chain once, O(depth).
+Every link returned to FCX, including the head, must contain only PCXS and
+PCXO (`0x000fffff`). Retaining a saved UL bit can make `RSLCX` reject a
+new thread's lower context with a class 3, TIN 6 trap. The early CSA test
+checks the recycled link before the next allocation.
 
 ### Context switch sequence
 
