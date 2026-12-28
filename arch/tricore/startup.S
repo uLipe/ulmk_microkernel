@@ -7,7 +7,7 @@
  * Minimal CPU-mandatory prologue only; the shared C runtime bring-up lives in
  * kernel/init/init.c (ulmk_kern_start).  Sequence:
  *   0. Disable interrupts (kernel unlocks them later)
- *   0b. Optional board early-WDT hook (weak stub; no CALL — CSA not ready)
+ *   0b. Primary board early-WDT hook (no CALL — CSA not ready)
  *   1. Set A10 = _ulmk_kernel_stack_top
  *   2. Build CSA free list (FCX/LCX) — mandatory before ANY call
  *   3. Set small-data address registers (A0, A1, A8, A9)
@@ -24,7 +24,9 @@
     .extern _small_data3_
     .extern _small_data4_
     .extern ulmk_kern_start
+#ifndef ULMK_TRICORE_BOOT_CPU
     .extern ulmk_board_wdt_disable_early
+#endif
 
     .section .text._start, "ax"
     .global _start
@@ -33,10 +35,17 @@ _start:
     /* 0. Interrupts off until the kernel unlocks them. */
     disable
 
+#ifdef ULMK_TRICORE_BOOT_CPU
+    /* A secondary-only image must never run the primary Safety WDT hook.
+     * Its board_init handles just its local watchdog once CSAs exist. */
+    mfcr    %d0, 0xFE1C
+    and     %d0, %d0, 7
+    jne     %d0, ULMK_TRICORE_BOOT_CPU, .L_hang
+#else
     /*
      * Board hook: disable CPU0 + Safety WDT before CSA construction.
      * Default timeout can expire during the CSA loop on standalone reset
-     * (OpenOCD reset-end pokes WDT only under OCDS).  Weak stub is ji %a11.
+     * (OpenOCD reset-end pokes WDT only under OCDS).
      * No CALL (CSA not ready).
      */
     movh.a  %a11, hi:_start_after_wdt
@@ -46,6 +55,7 @@ _start:
     ji      %a2
     .global _start_after_wdt
 _start_after_wdt:
+#endif
 
     /* 1. Supervisor stack + clear PSW.IS
      *
@@ -61,17 +71,27 @@ _start_after_wdt:
     mtcr    0xFE04, %d0
     isync
 
-    /* 2. CSA free list construction.
-     *
-     * CSA_TO_ADDR / ADDR_TO_CSA mapping for SRAM alias 0x7xxx_xxxx:
-     *   link = 0x00070000 | extr.u(addr, 6, 16)
-     *
-     * We iterate pool_base..pool_end in 64-byte strides.
-     */
+    /* 2. The linker places the whole pool in one global DSPR segment.
+     * Keep the primary boot sequence unchanged; independent images
+     * obtain PCXS from the pool rather than the logical CPU number. */
     movh.a  %a2, hi:_ulmk_csa_pool_start
     lea     %a2, [%a2] lo:_ulmk_csa_pool_start
     movh.a  %a3, hi:_ulmk_csa_pool_end
     lea     %a3, [%a3] lo:_ulmk_csa_pool_end
+#ifdef ULMK_TRICORE_BOOT_CPU
+    mov.d   %d1, %a2
+    extr.u  %d1, %d1, 28, 3
+    sh      %d1, %d1, 16
+#endif
+
+    .macro csa_link addr
+    mov.d   %d0, \addr
+    extr.u  %d0, %d0, 6, 16
+#ifndef ULMK_TRICORE_BOOT_CPU
+    movh    %d1, 7
+#endif
+    or      %d0, %d1
+    .endm
 
     /* a4 = current frame, a5 = next frame */
     lea     %a4, [%a2] 0
@@ -79,10 +99,7 @@ _start_after_wdt:
 .L_csa_link:
     lea     %a5, [%a4] 64
     mov.d   %d0, %a6
-    mov.d   %d0, %a5
-    extr.u  %d0, %d0, 6, 16
-    movh    %d1, 7
-    or      %d0, %d1
+    csa_link %a5
     /* Check if next frame is still within pool */
     mov.d   %d2, %a5
     mov.d   %d3, %a3
@@ -96,20 +113,14 @@ _start_after_wdt:
     st.w    [%a4], %d0           /* terminate chain */
 
     /* FCX = ADDR_TO_CSA(pool_base) */
-    mov.d   %d0, %a2
-    extr.u  %d0, %d0, 6, 16
-    movh    %d1, 7
-    or      %d0, %d1
+    csa_link %a2
     dsync
     mtcr    0xFE38, %d0          /* FCX */
     isync
 
     /* LCX = ADDR_TO_CSA(pool_end - 64)  → triggers FCD trap before true exhaustion */
     lea     %a6, [%a4] 0
-    mov.d   %d0, %a6
-    extr.u  %d0, %d0, 6, 16
-    movh    %d1, 7
-    or      %d0, %d1
+    csa_link %a6
     dsync
     mtcr    0xFE3C, %d0          /* LCX */
     isync

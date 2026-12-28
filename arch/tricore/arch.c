@@ -859,6 +859,28 @@ static uint8_t g_next_src_slot = 0xC1u;
  */
 static bool g_tick_armed[ULMK_ARCH_NUM_CPU];
 
+#ifdef ULMK_TRICORE_BOOT_CPU
+#if ULMK_CONFIG_ENABLE_SMP || ULMK_ARCH_NUM_CPU != 1
+#error "An independent TriCore image requires a single logical CPU"
+#endif
+#if ULMK_TRICORE_BOOT_CPU != 1 && ULMK_TRICORE_BOOT_CPU != 2
+#error "ULMK_TRICORE_BOOT_CPU must select physical CPU1 or CPU2"
+#endif
+#if !defined(ULMK_BOARD_REMOTE_TICK_BASE) || !defined(ULMK_BOARD_REMOTE_TICK_SRC)
+#error "A remote image must reserve its own STM and SRC"
+#endif
+#endif
+
+static inline __attribute__((always_inline)) uint32_t target_cpu(uint32_t logical)
+{
+#ifdef ULMK_TRICORE_BOOT_CPU
+	(void)logical;
+	return ULMK_TRICORE_BOOT_CPU;
+#else
+	return logical;
+#endif
+}
+
 void ulmk_arch_irq_vectors_init(uintptr_t btv, uintptr_t biv, uintptr_t isp_top)
 {
 	uint32_t btv32 = (uint32_t)btv;
@@ -883,7 +905,7 @@ void ulmk_arch_irq_src_configure(uint8_t srpn, uint8_t priority, uint8_t cpu_id)
 	g_next_src_slot++;
 
 	*(volatile uint32_t *)addr =
-		(uint32_t)priority | ((uint32_t)cpu_id << SRC_TOS_SHIFT);
+		(uint32_t)priority | (target_cpu(cpu_id) << SRC_TOS_SHIFT);
 }
 
 void ulmk_arch_irq_src_register(uint8_t srpn, uint32_t src_reg_addr)
@@ -1404,7 +1426,7 @@ void ulmk_arch_init(ulmk_boot_info_t *info)
  * timeouts. Remote enqueue uses GPSR IPI; local ticks enter exit dispatch.
  * ========================================================================= */
 
-#ifndef ULMK_BOARD_STM0_BASE
+#if !defined(ULMK_TRICORE_BOOT_CPU) && !defined(ULMK_BOARD_STM0_BASE)
 #error "board_config.h must define ULMK_BOARD_STM0_BASE for arch tick"
 #endif
 
@@ -1424,11 +1446,15 @@ static uint32_t tick_tos(uint32_t cpu)
 	/* TC27x SRC.TOS: 0=CPU0, 1=CPU1, 2=CPU2, 3=DMA (iLLD IfxSrc_Tos). */
 	if (cpu > 2u)
 		return 0u;
-	return cpu;
+	return target_cpu(cpu);
 }
 
 static uint32_t stm_base_for_cpu(uint32_t cpu)
 {
+#ifdef ULMK_TRICORE_BOOT_CPU
+	(void)cpu;
+	return ULMK_BOARD_REMOTE_TICK_BASE;
+#else
 	if (cpu == 0u)
 		return ULMK_BOARD_STM0_BASE;
 #if defined(ULMK_BOARD_STM1_BASE)
@@ -1440,6 +1466,7 @@ static uint32_t stm_base_for_cpu(uint32_t cpu)
 		return ULMK_BOARD_STM2_BASE;
 #endif
 	return 0u;
+#endif
 }
 
 static inline volatile uint32_t *stm_reg(uint32_t base, uint32_t off)
@@ -1449,6 +1476,10 @@ static inline volatile uint32_t *stm_reg(uint32_t base, uint32_t off)
 
 static volatile uint32_t *tick_src_reg(uint32_t cpu)
 {
+#ifdef ULMK_TRICORE_BOOT_CPU
+	(void)cpu;
+	return (volatile uint32_t *)(uintptr_t)ULMK_BOARD_REMOTE_TICK_SRC;
+#else
 	if (cpu == 0u)
 		return (volatile uint32_t *)(uintptr_t)ULMK_BOARD_SRC_STM0_SR0;
 #if defined(ULMK_BOARD_SRC_STM1_SR0)
@@ -1460,6 +1491,7 @@ static volatile uint32_t *tick_src_reg(uint32_t cpu)
 		return (volatile uint32_t *)(uintptr_t)ULMK_BOARD_SRC_STM2_SR0;
 #endif
 	return NULL;
+#endif
 }
 
 static void tick_src_arm(uint32_t cpu)

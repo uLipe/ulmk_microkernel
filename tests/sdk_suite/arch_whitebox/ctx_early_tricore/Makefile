@@ -20,3 +20,9 @@ include $(ROOT)/tests/integ_common.mk
 
 # TriCore GCC otherwise emits .<symbol> instead of .bss.<symbol>.
 CFLAGS += -fno-data-sections
+
+# QEMU runs the primary CSA test; CPU2 objects never enter its ELF.
+.PHONY: check_boot_cpu
+run: check_boot_cpu
+check_boot_cpu: $(TARGET)
+	@python3 check_boot_cpu.py $(ROOT) $(CC) $(INTEG_KERNEL_CFLAGS)

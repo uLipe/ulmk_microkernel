@@ -701,6 +701,31 @@ timeouts. Remote ready threads still get a GPSR IPI for prompt
 preemption.  QEMU TriCore builds remain UP (`NUM_CPU=1`); silicon SMP uses
 `ulmk_boards` with `ULMK_ARCH_NUM_CPU=3` and `--enable-smp`.
 
+### Independent secondary image (TriCore UP)
+
+Leave `ULMK_TRICORE_BOOT_CPU` **undefined** on the primary and normal SMP
+images. A separate UP firmware on physical CPU1 or CPU2 sets the following
+in its own board profile, for **both C and assembly**:
+
+- `ULMK_TRICORE_BOOT_CPU=1` or `2`, `ULMK_ARCH_NUM_CPU=1`, SMP disabled.
+- `ULMK_BOARD_REMOTE_TICK_BASE` and `ULMK_BOARD_REMOTE_TICK_SRC` in
+  `board_config.h`: an exclusively owned STM module and its CMP0 SRC.
+
+The entry checks the physical core before touching RAM, skips the primary
+early watchdog hook and derives the CSA segment from the global address
+of its linker pool. The complete pool must fit in one global DSPR segment.
+The local board init handles only this processor's watchdog and EndInit.
+It must not repeat PLL, Safety WDT, host heap or peripheral initialization.
+The scheduler, timeout wheel and deferred preemption handoff all see logical
+CPU0. Interrupt routing still targets the physical CPU. Hardware lines
+bound by address keep their existing TOS; route them before the bind.
+
+For the tested CPU2 profile see `ulmk_boards/tc275_lite/amp/dual_ulmk/`.
+The host is UP: STM0 ticks CPU0, STM1 ticks CPU2, STM2 carries the two
+doorbells. CPU1 is parked. This is not a second SMP startup path.
+`ctx_early_tricore` checks the secondary objects and configuration errors;
+the separate silicon gate verifies actual tick, preemption and local IPC.
+
 ### `ulmk_arch_ctx_t` on TriCore
 
 ```c

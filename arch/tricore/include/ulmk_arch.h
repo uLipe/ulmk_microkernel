@@ -89,10 +89,14 @@ static inline __attribute__((always_inline)) uint32_t ulmk_arch_cpu_clz(uint32_t
 
 static inline __attribute__((always_inline)) uint32_t ulmk_arch_cpu_id(void)
 {
+#ifdef ULMK_TRICORE_BOOT_CPU
+	return 0u;
+#else
 	uint32_t id;
 
 	__asm__ volatile("mfcr %0, 0xFE1C" : "=d"(id));
 	return id & 0x7u;
+#endif
 }
 
 void              ulmk_arch_spin_lock(ulmk_spinlock_t *lock);

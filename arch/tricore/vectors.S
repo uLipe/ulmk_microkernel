@@ -243,13 +243,14 @@ _arch_generic_preempt_isr:
     svlcx
     call    _arch_generic_isr_handler
 
-    /*
-     * Per-CPU deferred preempt slot: CORE_ID * sizeof(ptr) into the arrays.
-     * Shared g_preempt_* (UP-era) races with remote IPI on CPU1.
-     */
+#ifdef ULMK_TRICORE_BOOT_CPU
+    /* An independent UP kernel has only slot zero, even on CPU1/CPU2. */
+    mov     %d15, 0
+#else
     mfcr    %d15, 0xFE1C
     and     %d15, %d15, 7
     sh      %d15, %d15, 2
+#endif
 
     movh.a  %a14, hi:g_preempt_new_ctx
     lea     %a14, [%a14] lo:g_preempt_new_ctx
