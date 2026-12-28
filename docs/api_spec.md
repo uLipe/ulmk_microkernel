@@ -1,531 +1,376 @@
-# ulmk — Public API Specification
+# ulmk public C API
 
-**Version:** 1.0
-**Header:** `#include <ulmk/microkernel.h>`
-**Status:** Reflects the implemented API in `include/ulmk/microkernel.h`.
+[![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](api_spec.pt-BR.md)
 
-> **Purpose of this document:** complete reference for all syscall wrappers
-> exposed to userspace components.  Consult this when writing a component or
-> a board service.  For the arch-internal contract see `docs/arch_api_spec.md`.
-> For the build system see `docs/build_system_spec.md`.
+[Reference](en/reference/index.md) · [Application manual](application_development_guide.md) · [Device manager](device_manager_spec.md)
 
----
+Include [`<ulmk/microkernel.h>`](../include/ulmk/microkernel.h). This reference
+describes the current tree ([CMake project version 1.0.0](../CMakeLists.txt)),
+not a promise of binary compatibility. Rebuild the SDK and consumers together:
+`resource_mask` changed the thread attributes and anonymous mapping now uses
+an explicit range at the syscall boundary.
 
-## Table of Contents
-
-1. [Model](#1-model)
-2. [Types and Constants](#2-types-and-constants)
-3. [Error Codes](#3-error-codes)
-4. [Privilege Levels](#4-privilege-levels)
-5. [Capabilities](#5-capabilities)
-6. [Thread API](#6-thread-api)
-7. [IPC Endpoint API](#7-ipc-endpoint-api)
-8. [Notification API](#8-notification-api)
-9. [Memory API](#9-memory-api)
-10. [IRQ API](#10-irq-api)
-11. [Timekeeping — Kernel Sleep and Board Timer](#11-timekeeping--kernel-sleep-and-board-timer)
-12. [Syscall Number Table](#12-syscall-number-table)
-13. [Capability Grant API](#13-capability-grant-api)
-14. [Boot Entry Point](#14-boot-entry-point)
-
----
+**Find a contract:** [types](#2-types-and-constants) · [errors](#3-error-codes) ·
+[privilege](#4-privilege-levels) · [capabilities](#5-capabilities) ·
+[threads](#6-thread-api) · [IPC](#7-ipc-endpoint-api) ·
+[notifications](#8-notification-api) · [memory](#9-memory-api) ·
+[IRQs](#10-irq-api) · [time](#11-timekeeping--kernel-sleep-and-board-timer) ·
+[syscall numbers](#12-syscall-number-table) · [delegation](#13-capability-grant-api) ·
+[boot](#14-boot-entry-point).
 
 ## 1. Model
 
-All public API functions are **static inline syscall wrappers** defined in
-`include/ulmk/microkernel.h`.  They issue a TriCore `SYSCALL` instruction; the
-kernel router in `kernel/syscall/syscall_router.c` dispatches to the handler.
+Call the C functions from a userspace thread. Most are inline syscall
+wrappers; some compose other calls or run locally. For example,
+`ulmk_boot_resource` just checks a descriptor, while `ulmk_malloc` runs
+an allocator before requesting a mapping. Neither a descriptor nor a
+pointer in a message transfers access rights.
 
-Calling convention (TriCore ABI):
-
-```
-SYSCALL #N         D15 = N (syscall number / TIN)
-                   D4  = arg0
-                   D5  = arg1
-                   D6  = arg2
-                   D7  = arg3
-                   D2  = return value (written by kernel before RFE)
-```
-
-Up to 4 arguments fit in registers.  When more are needed, the caller allocates
-a small struct on its stack and passes a pointer as one of the four arguments
-(see `ulmk_ep_reply_recv` and `ulmk_ep_recv_or_notif`).
-
-The kernel entry path (`ulmk_arch_syscall_entry` in `arch/tricore/arch.c`) raises
-`CCPN = 255` before calling the syscall router, disabling all hardware IRQs for
-the duration of the syscall.
-
----
+Unless stated otherwise, a status-returning call succeeds with `ULMK_OK`.
+Check the status **before** reading outputs. Keep buffers alive, accessible
+and unmodified by other threads for the entire call, including blocked time.
+Console services and named devices are separate userspace interfaces.
 
 ## 2. Types and Constants
 
-```c
-typedef uintptr_t ulmk_tid_t;      /* opaque TCB handle (kernel pointer cast) */
-typedef uintptr_t ulmk_ep_t;       /* IPC endpoint handle — raw pointer */
-typedef uintptr_t ulmk_notif_t;    /* notification object handle — raw pointer */
-
-#define ULMK_TID_INVALID    ((ulmk_tid_t)0)
-#define ULMK_EP_INVALID     ((ulmk_ep_t)0)
-#define ULMK_NOTIF_INVALID  ((ulmk_notif_t)0)
-```
-
-Handles are raw kernel pointers.  They are valid only while the object exists;
-using a freed handle is undefined behaviour.
+`ulmk_tid_t`, `ulmk_ep_t` and `ulmk_notif_t` are opaque `uintptr_t` handles.
+Their zero values are `ULMK_TID_INVALID`, `ULMK_EP_INVALID` and
+`ULMK_NOTIF_INVALID`. Do not dereference, fabricate or reuse handles after
+termination or destruction. A high address is not in itself an error.
 
 ### IPC message
 
 ```c
-#define ULMK_MSG_WORDS  6
-
+#define ULMK_MSG_WORDS 6
 typedef struct {
-    uint32_t label;               /* caller-defined message tag */
-    uint32_t words[ULMK_MSG_WORDS]; /* 24 bytes of inline payload */
+	uint32_t label;
+	uint32_t words[ULMK_MSG_WORDS];
 } ulmk_msg_t;
 ```
 
-Total inline payload: 28 bytes per message (label + 6 words).  This is the
-**control-plane envelope** only — the kernel stages it by pointer between the
-caller's and server's userspace buffers (one copy each way on the hot path).
-
-For larger payloads, put a pointer/length (or buffer id) in `words[]` and let
-userspace share the data region (`ulmk_mem_grant()` or a buffer both sides can
-already reach).  The kernel does **not** copy bulk data on IPC.
+The envelope is 28 bytes: one protocol-defined label and 24 bytes of data.
+Initialize unused words. A request and its reply use the same layout.
+For larger data, agree on a shared area, offset, length and lifetime (§9).
 
 ### Thread attributes
 
 ```c
 typedef struct {
-    const char    *name;        /* display name (up to 15 chars) */
-    void         (*entry)(void *arg);
-    void          *arg;
-    uint8_t        priority;    /* 0 = highest, 255 = lowest */
-    size_t         stack_size;  /* bytes; allocated from user_pool */
-    ulmk_privilege_t privilege;   /* ULMK_PRIV_USER or ULMK_PRIV_DRIVER */
-    uint32_t       caps;        /* ULMK_CAP_INHERIT (0), ULMK_CAP_NONE, or a mask */
-    uint8_t        cpu;         /* permanent affinity; 0 = CPU0 */
+	const char *name;
+	void (*entry)(void *arg);
+	void *arg;
+	uint8_t priority;
+	size_t stack_size;
+	ulmk_privilege_t privilege;
+	uint32_t caps;
+	uint8_t cpu;
+	uint64_t resource_mask;
 } ulmk_thread_attr_t;
 ```
 
-Always declare `ulmk_thread_attr_t attr = {0}` before setting individual fields:
-`caps == 0` is `ULMK_CAP_INHERIT`, the safe default (see §5).
+Use a designated initializer so omitted fields are zero. Set `entry` and
+a nonzero stack size in bytes. `arg` passes a value, not a deep copy.
+Priority 0 is highest and 255 lowest. `cpu` fixes affinity; a uniprocessor
+build uses CPU0, an SMP build rejects a nonexistent CPU. **Zero in both
+permission fields means inheritance**, not an empty permission set.
 
 ### Boot information
 
-```c
-#define ULMK_BOOT_MAX_MEM_REGIONS  4
+`ulmk_boot_info_t` contains, in order:
 
-typedef struct {
-    struct {
-        uintptr_t base;
-        size_t    size;
-    } mem[ULMK_BOOT_MAX_MEM_REGIONS];
-    uint32_t  mem_count;
-    uintptr_t csa_pool_base;
-    size_t    csa_pool_size;
-} ulmk_boot_info_t;
+| Field | Meaning |
+|---|---|
+| `mem[ULMK_BOOT_MAX_MEM_REGIONS]` | Up to four `{ uintptr_t base; size_t size; }` memory descriptions |
+| `uint32_t mem_count` | Number of valid `mem` entries |
+| `uintptr_t csa_pool_base`, `size_t csa_pool_size` | Context pool information where applicable; not application storage |
+| `const ulmk_boot_resource_t *resources` | Sparse catalogue indexed by stable board IDs, not by enumeration order |
+| `uint64_t resource_mask` | Available IDs, bit *n* for ID *n*, possibly empty |
+
+```c
+const ulmk_boot_resource_t *ulmk_boot_resource(const ulmk_boot_info_t *info,
+					       uint32_t id);
 ```
 
-Valid only for the duration of `ulmk_root_thread()`.  Copy any fields needed
-beyond bootstrap before spawning child threads.
+Returns `NULL` for missing information, a missing catalogue, an absent ID
+or `id >= ULMK_RESOURCE_LIMIT` (64). Otherwise read `uintptr_t base`,
+`size_t size` and `uint32_t kind`: `ULMK_RESOURCE_RAM` (1), `TCM` (2),
+`SDRAM` (3) or `MMIO` (4), all with the `ULMK_RESOURCE_` prefix. Use the
+generated `<ulmk/resources.h>` when supplied. The boot record has no
+`tick_hz` field. See §14 for lifetime.
 
 ### Memory domain descriptor
 
-```c
-#define ULMK_PERM_READ   (1u << 0)
-#define ULMK_PERM_WRITE  (1u << 1)
-#define ULMK_PERM_EXEC   (1u << 2)
-#define ULMK_PERM_USER   (1u << 3)
-
-typedef struct {
-    const char *name;
-    uintptr_t   start;
-    uintptr_t   end;
-    uint32_t    perms;
-} ulmk_domain_desc_t;
-```
-
----
+`ulmk_domain_desc_t` has `const char *name`, `uintptr_t start`, `uintptr_t end`
+and `uint32_t perms`. The static permission bits `ULMK_PERM_READ`,
+`ULMK_PERM_WRITE`, `ULMK_PERM_EXEC` and `ULMK_PERM_USER` occupy bits 0–3.
+[`<ulmk/linker.h>`](../include/ulmk/linker.h) defines placement macros
+and `ULMK_DEFINE_DOMAIN`. Domain placement is not a dynamic grant.
 
 ## 3. Error Codes
 
 | Constant | Value | Meaning |
-|----------|-------|---------|
+|---|---:|---|
 | `ULMK_OK` | 0 | Success |
-| `ULMK_EINVAL` | −1 | Invalid argument |
-| `ULMK_ENOMEM` | −2 | Out of memory / pool exhausted |
-| `ULMK_EPERM` | −3 | Permission denied (missing capability or privilege) |
-| `ULMK_ENOSPC` | −4 | No space in table |
-| `ULMK_EDEADLK` | −5 | Would deadlock |
-| `ULMK_ESRCH` | −6 | Thread or object not found |
-| `ULMK_ETIMEOUT` | −7 | Timer deadline expired before operation completed |
-| `ULMK_ECANCELED` | −8 | Operation cancelled (e.g. sleep cancel) |
-| `ULMK_ENOTSUP` | −9 | Feature not compiled in (e.g. irq_attach off) |
+| `ULMK_EINVAL` | -1 | Invalid argument, state or interrupted wait on a destroyed object |
+| `ULMK_ENOMEM` | -2 | Allocation failed |
+| `ULMK_EPERM` | -3 | Insufficient privilege, capability or access |
+| `ULMK_ENOSPC` | -4 | No free slot or range |
+| `ULMK_EDEADLK` | -5 | Deadlock indication; do not assume IPC cycles are detected |
+| `ULMK_ESRCH` | -6 | Target not found |
+| `ULMK_ETIMEOUT` | -7 | Wait expired |
+| `ULMK_ECANCELED` | -8 | Operation cancelled |
+| `ULMK_ENOTSUP` | -9 | Feature or operation not supported |
 
----
+Use `rc != ULMK_OK` for status-only calls. Some immediate argument errors
+in the current endpoint and notification implementations return `+1`
+instead of `-1`. For the combined wait check outputs as well (§7). Handles,
+addresses, priority queries and bit masks have their own result conventions.
 
 ## 4. Privilege Levels
 
-```c
-typedef enum {
-    ULMK_PRIV_USER   = 0,   /* PSW.IO = 0: no peripheral access */
-    ULMK_PRIV_DRIVER = 1,   /* PSW.IO = 1: peripheral access, restricted syscalls */
-    ULMK_PRIV_KERNEL = 2,   /* PSW.IO = 2: supervisor — kernel-internal only */
-} ulmk_privilege_t;
-```
-
-The root thread starts at `ULMK_PRIV_DRIVER`.  Most board services and driver
-threads run at `ULMK_PRIV_DRIVER`.  Untrusted application threads use
-`ULMK_PRIV_USER`.
-
----
+`ulmk_privilege_t` distinguishes `ULMK_PRIV_USER` (0, ordinary applications),
+`ULMK_PRIV_DRIVER` (1, root and privileged services in userspace) and
+`ULMK_PRIV_KERNEL` (2, reserved). Only the first two can be requested at
+creation. Driver privilege does not map hardware or imply every capability.
 
 ## 5. Capabilities
 
-Capabilities are a bitmask in the TCB.  Checked by the syscall router before
-privileged operations.
+An operation flag answers **what may this thread do?** A resource ID answers
+**to which block?** A mapping determines which bytes it can actually access.
+Root starts with `ULMK_CAP_ALL` and the available resource IDs. Creation
+derives authority from the immediate creator, not from editable boot data.
 
-The root thread starts with `ULMK_CAP_ALL` and no areas: like every user
-thread it reaches user text and user `.data`/`.bss` statically, and maps
-heap, MMIO or shared windows through `ulmk_mem_map()` (see §9).  Every other
-thread derives from its creator, and never holds more than the creator:
+| `attr.caps` | `attr.resource_mask` | Child flags | Child IDs | Inherited areas |
+|---|---|---|---|---|
+| `ULMK_CAP_INHERIT` (0) | 0 | Creator's | Creator's | Creator's, except MMIO for `USER` |
+| `ULMK_CAP_INHERIT` | Nonzero subset | Creator's | Requested | None |
+| Explicit operation bits | Subset or 0 | Requested AND creator's | Requested | None |
+| `ULMK_CAP_NONE` (bit 31) | 0 | None | None | None |
 
-| `attr.caps` | Capabilities | Memory areas |
-|-------------|--------------|--------------|
-| `ULMK_CAP_INHERIT` (0) | all of the creator's | all of the creator's |
-| mask | mask ∩ creator's | none — grant them with `ulmk_mem_grant()` |
-| `ULMK_CAP_NONE` | none | none |
+An unknown bit, an ID the creator lacks or combining `ULMK_CAP_NONE` with
+other flags or IDs rejects creation. Use `UINT64_C(1) << id` for an ID
+below 64. Use `ULMK_CAP_NONE` for a client that only needs IPC.
 
-| Constant | Bit | Operation gated |
-|----------|-----|----------------|
-| `ULMK_CAP_SPAWN` | 0 | `ulmk_thread_create()` |
-| `ULMK_CAP_KILL` | 1 | `ulmk_thread_kill()` |
-| `ULMK_CAP_IRQ` | 2 | `ulmk_irq_bind()`, `ulmk_irq_bind_hw()`, `ulmk_irq_attach()`, `ulmk_irq_attach_hw()`, `ulmk_irq_detach()`, `ulmk_irq_enable()`, `ulmk_irq_disable()`, `ulmk_irq_ack()` |
-| `ULMK_CAP_MAP_PERIPH` | 3 | `ulmk_mem_map()` with `ULMK_MMAP_PERIPH` |
-| `ULMK_CAP_GRANT_CAP` | 4 | `ulmk_cap_grant()` |
-| `ULMK_CAP_MAP_SHARED` | 5 | `ulmk_mem_map()` with `ULMK_MMAP_SHARED` |
-| `ULMK_CAP_HEAP` | 6 | `ulmk_mem_map()` with `ULMK_MMAP_ANON`, `ulmk_malloc()` |
-| `ULMK_CAP_ALL` | 0xFF | All capabilities; initial value of the root thread |
+| Flag | Bit | Operation |
+|---|---:|---|
+| `ULMK_CAP_SPAWN` | 0 | Create threads |
+| `ULMK_CAP_KILL` | 1 | Kill a thread |
+| `ULMK_CAP_IRQ` | 2 | Bind, attach or detach interrupt sources |
+| `ULMK_CAP_MAP_PERIPH` | 3 | Map delegated MMIO as a driver |
+| `ULMK_CAP_GRANT_CAP` | 4 | Grant operation flags (§13) |
+| `ULMK_CAP_MAP_SHARED` | 5 | Map delegated physical memory |
+| `ULMK_CAP_HEAP` | 6 | Claim ranges of the delegated `USER_HEAP` bank |
 
----
+`ULMK_CAP_ALL` is `0x7F`, not an ID mask. See the [capability cases](../tests/sdk_suite/cap_neg/root_thread.c).
 
 ## 6. Thread API
 
-### `ulmk_thread_self` — get own TID
-
 ```c
 ulmk_tid_t ulmk_thread_self(void);
-```
-
-Returns the TID of the calling thread.  Available at any privilege level.
-
----
-
-### `ulmk_thread_yield` — cooperative yield
-
-```c
+uint32_t ulmk_cpu_id(void);
 int ulmk_thread_yield(void);
+__attribute__((noreturn)) void ulmk_thread_exit(void);
+int ulmk_wcet_bind(volatile struct ulmk_syscall_wcet_slot *slot);
 ```
 
-Yields the CPU to the next runnable thread at the same priority (FIFO within
-level).  Does **not** time-slice across equal-priority threads — use explicit
-blocking or periodic yields for fairness at the same level.  Returns `ULMK_OK`.
+All threads may query their TID and CPU, yield or exit. Yield offers the
+CPU to a ready peer of equal priority (FIFO); it does not make a lower
+priority thread run. Block when waiting for something. Exit never returns.
 
----
-
-### `ulmk_thread_create` — spawn a thread
+With `ULMK_CONFIG_SYSCALL_WCET=1`, bind a writable, persistent
+[sample slot](../include/ulmk/syscall_wcet.h) for this thread to avoid
+other threads overwriting the per-CPU sample. Pass `NULL` to unbind before
+releasing it. `magic`, `seq` and `nr` identify the sample; `delta` measures
+`end - begin - blocked` in cycles, not round-trip latency. Disabled builds
+return `ULMK_EINVAL`.
 
 ```c
 ulmk_tid_t ulmk_thread_create(const ulmk_thread_attr_t *attr);
-```
-
-Allocates a TCB and a stack of `attr->stack_size` bytes from the user pool,
-initialises the CSA chain to start at `attr->entry(attr->arg)`, and makes the
-thread runnable.
-
-**Requires:** `ULMK_CAP_SPAWN`.
-
-Returns the new TID, or `ULMK_TID_INVALID` on failure (`ULMK_ENOMEM`, `ULMK_ENOSPC`,
-`ULMK_EPERM`).
-
----
-
-### `ulmk_thread_kill` — terminate a thread
-
-```c
 int ulmk_thread_kill(ulmk_tid_t tid);
-```
-
-Terminates `tid`, frees its stack and CSA chain, and removes it from the
-scheduler.  If `tid` is blocked on an endpoint or notification, it is removed
-from the wait list first.
-
-**Requires:** `ULMK_CAP_KILL`.
-
-Returns `ULMK_OK`, `ULMK_ESRCH` (TID not found), or `ULMK_EPERM`.
-
----
-
-### `ulmk_thread_suspend` / `ulmk_thread_resume`
-
-```c
 int ulmk_thread_suspend(ulmk_tid_t tid);
 int ulmk_thread_resume(ulmk_tid_t tid);
-```
-
-Suspend removes the thread from the ready queue without terminating it.
-Resume makes it runnable again.  A suspended thread does not consume CPU.
-
-**Requires:** `ULMK_PRIV_DRIVER`.
-
----
-
-### `ulmk_thread_priority_set` / `ulmk_thread_priority_get`
-
-```c
 int ulmk_thread_priority_set(ulmk_tid_t tid, uint8_t prio);
 int ulmk_thread_priority_get(ulmk_tid_t tid);
 ```
 
-Dynamic priority adjustment.  Priority 0 is highest.  Changes take effect at
-the next scheduler decision point.
+These six calls require `DRIVER`. An unknown target generally yields
+`ULMK_ESRCH`.
 
----
-
-### `ulmk_thread_exit` — terminate self
-
-```c
-__attribute__((noreturn)) void ulmk_thread_exit(void);
-```
-
-Terminates the calling thread.  Never returns.  The `ulmk_root_thread()` function
-must call this when bootstrapping is complete.
-
----
+- **Create** also requires `ULMK_CAP_SPAWN`. The child is runnable on
+  success. Check both `tid == ULMK_TID_INVALID` (bad attributes or allocation
+  failure) and `(int32_t)tid == ULMK_EPERM` (permission denied).
+- **Kill** also requires `ULMK_CAP_KILL`. It removes pending waits; killing
+  a server after receipt can wake its caller with `ULMK_ESRCH`.
+- **Suspend/resume** keep the thread alive. Suspending a blocked thread
+  defers its execution after wake; resuming does not complete the pending
+  operation. Resuming a thread that is not suspended can return `ULMK_EINVAL`.
+- **Priority** changes affect scheduling. Get returns the current priority
+  (0–255) or a negative error. See [thread lifecycle](../tests/sdk_suite/thread_lifecycle/root_thread.c).
 
 ## 7. IPC Endpoint API
 
-The IPC model is synchronous call-reply.  The caller blocks until the server
-replies.  Priority inheritance: the server runs at max(server\_prio,
-caller\_prio) while processing a call.
+An endpoint pairs waiting callers and receivers in FIFO order. On delivery
+the server inherits the higher priority (the **smaller** number) until
+reply. Model one outstanding request per server and avoid call cycles.
 
 ### `ulmk_ep_create`
 
 ```c
 ulmk_ep_t ulmk_ep_create(void);
+int ulmk_ep_grant(ulmk_ep_t ep, ulmk_tid_t target);
+int ulmk_ep_destroy(ulmk_ep_t ep);
 ```
 
-Allocates an endpoint from the kernel pool.  Returns `ULMK_EP_INVALID` if the
-pool is exhausted.  The endpoint is owned by the calling thread.
-
-**Important:** create the endpoint *before* spawning the server thread.  This
-ensures clients can call the endpoint immediately after `<name>_init()` returns,
-without a spin-wait.
-
----
+Create before spawning the server; allocation failure returns `ULMK_EP_INVALID`.
+`ulmk_ep_grant` currently validates endpoint and target; it does not establish
+an enforced caller allowlist. Destroy wakes queued senders and receivers
+with `ULMK_EINVAL`. Finish already accepted requests separately.
 
 ### `ulmk_ep_call`
 
 ```c
 int ulmk_ep_call(ulmk_ep_t ep, ulmk_msg_t *msg);
+int ulmk_ep_call_timeout(ulmk_ep_t ep, ulmk_msg_t *msg, uint32_t timeout_ms);
 ```
 
-Sends `*msg` to the endpoint and blocks until the server calls `ulmk_ep_reply()`.
-The reply overwrites `*msg` in place.  The kernel keeps a pointer to `msg` while
-the caller is blocked (no TCB bounce of the envelope on the slow path).
-
-Returns `ULMK_OK` or `ULMK_EINVAL` (bad endpoint).
-
----
+Both block for a reply that replaces `*msg`. `ULMK_OK` means transport
+succeeded; interpret service status according to your protocol. Use a
+positive timeout for the bounded variant and plain `call` for no deadline.
+`ULMK_ETIMEOUT` ends the wait, **not** necessarily the operation. A server
+may already have acted. See [timed IPC](../tests/sdk_suite/ipc_timeout/root_thread.c).
 
 ### `ulmk_ep_recv`
 
 ```c
 int ulmk_ep_recv(ulmk_ep_t ep, ulmk_msg_t *msg, ulmk_tid_t *sender);
-```
-
-Blocks until a message arrives on `ep`.  Fills `*msg` with the message and
-`*sender` with the caller's TID.  The server must call `ulmk_ep_reply(sender, …)`
-to unblock the caller.
-
----
-
-### `ulmk_ep_reply`
-
-```c
 int ulmk_ep_reply(ulmk_tid_t sender, const ulmk_msg_t *reply);
-```
-
-Sends `*reply` to the blocked `sender` and makes it runnable.
-
----
-
-### `ulmk_ep_reply_recv`
-
-```c
 int ulmk_ep_reply_recv(ulmk_ep_t ep, ulmk_tid_t sender,
-                     const ulmk_msg_t *reply,
-                     ulmk_msg_t *next, ulmk_tid_t *next_sender);
+		       const ulmk_msg_t *reply, ulmk_msg_t *next,
+		       ulmk_tid_t *next_sender);
 ```
 
-Atomic reply-and-receive: replies to `sender`, then immediately blocks on `ep`
-for the next call.  Avoids a round-trip through the scheduler compared with
-separate `ulmk_ep_reply` + `ulmk_ep_recv`.
-
-The four output pointers are packed into a stack-allocated `ulmk_reply_recv_args_t`
-to stay within the 4-register argument limit.
-
----
-
-### `ulmk_ep_grant`
-
-```c
-int ulmk_ep_grant(ulmk_ep_t ep, ulmk_tid_t target);
-```
-
-Grants access to `ep` to `target`.  The target thread can then call `ulmk_ep_call`
-on it.  The endpoint owner retains full access.
-
----
+Receive blocks until a call arrives. Reply once to the returned `sender`,
+including on protocol errors. `reply_recv` combines reply and the next
+receive in one syscall; `ULMK_TID_INVALID` skips the reply. Use separate
+calls if you need to check reply success independently.
 
 ### `ulmk_ep_recv_or_notif`
 
 ```c
-int ulmk_ep_recv_or_notif(ulmk_ep_t ep, ulmk_notif_t notif,
-                        uint32_t mask,
-                        ulmk_msg_t *msg, ulmk_tid_t *sender,
-                        uint32_t *notif_bits);
+int ulmk_ep_recv_or_notif(ulmk_ep_t ep, ulmk_notif_t notif, uint32_t mask,
+			  ulmk_msg_t *msg, ulmk_tid_t *sender,
+			  uint32_t *notif_bits);
 ```
 
-Blocks on either an IPC call on `ep` or a notification signal on `notif` (with
-bitmask `mask`), whichever arrives first.  Useful for a server that must also
-react to hardware events.
+Wait for either event. Already pending matching bits take precedence over
+a queued call. Outputs can be `NULL`; keep `sender` and `notif_bits` to
+distinguish these [two successful outcomes](../tests/sdk_suite/recv_or_notif_race/root_thread.c):
 
-Returns `ULMK_OK`.  On return, exactly one of `*sender != ULMK_TID_INVALID` (IPC
-path) or `*notif_bits != 0` (notification path) is true.
+| Return | Outputs | Action |
+|---|---|---|
+| `0` | Valid sender, zero bits | Handle `msg` and reply |
+| `1` | Invalid sender, nonzero bits | Handle the bits; do not reply |
 
----
-
-### `ulmk_ep_destroy`
-
-```c
-int ulmk_ep_destroy(ulmk_ep_t ep);
-```
-
-Frees the endpoint.  Any threads blocked on `ep` are unblocked with
-`ULMK_EINVAL`.
-
----
+Treat any other combination as a failure.
 
 ## 8. Notification API
 
-Notifications are a lightweight one-to-many signalling primitive.  32 bits per
-object; each bit is an independent flag.  Suitable for hardware IRQ delivery and
-event broadcasting.
-
-### `ulmk_notif_create`
-
 ```c
 ulmk_notif_t ulmk_notif_create(void);
-```
-
-Allocates a notification object.  Returns `ULMK_NOTIF_INVALID` if the pool is
-exhausted.
-
----
-
-### `ulmk_notif_signal`
-
-```c
 int ulmk_notif_signal(ulmk_notif_t notif, uint32_t bits);
-```
-
-Atomically OR `bits` into the notification state.  If any thread is blocked
-waiting for those bits, it is woken.
-
----
-
-### `ulmk_notif_poll`
-
-```c
 uint32_t ulmk_notif_poll(ulmk_notif_t notif, uint32_t mask);
-```
-
-Returns the current set bits matching `mask` and clears them atomically.
-Returns 0 if no bits matching `mask` are set.  Does not block.
-
----
-
-### `ulmk_notif_wait`
-
-```c
 int ulmk_notif_wait(ulmk_notif_t notif, uint32_t mask, uint32_t *bits);
-```
-
-Blocks until at least one bit matching `mask` is set.  Clears and returns the
-matching bits in `*bits`.
-
----
-
-### `ulmk_notif_destroy`
-
-```c
+int ulmk_notif_wait_timeout(ulmk_notif_t notif, uint32_t mask,
+			    uint32_t *bits, uint32_t timeout_ms);
 int ulmk_notif_destroy(ulmk_notif_t notif);
 ```
 
-Frees the notification object.  Threads blocked on it are woken with
-`ULMK_EINVAL`.
+A notification holds 32 pending flags and supports **one waiting thread**
+at a time, including a combined wait. It is neither a broadcast nor a
+counter: signaling the same bit twice before consumption leaves one set bit.
 
----
+- Create returns `ULMK_NOTIF_INVALID` on allocation failure. Signal ORs in
+  bits and wakes the waiter if any match.
+- Poll returns and clears matching bits immediately, or returns zero.
+  Wait blocks if needed and writes the consumed bits to `*bits`; supply a
+  nonzero mask and valid output. Unmatched bits remain pending.
+- A [timed wait](../tests/sdk_suite/notif_timeout/root_thread.c) can return
+  `ULMK_ETIMEOUT`. Destroy wakes a pending waiter with `ULMK_EINVAL`.
+  Never destroy a notification still in use by a hardware binding.
 
 ## 9. Memory API
 
 ### Areas and lazy MPU programming
 
-Each thread owns a sorted set of *areas* — `[base, base + size)` with
-`ULMK_PERM_*` bits — kept in kernel memory.  `ulmk_mem_map()`,
-`ulmk_malloc()` and `ulmk_mem_grant()` only record an area; none of them
-touches the MPU/PMP.
+A dynamic area describes `[base, base + size)` for one thread. Request
+`ULMK_PERM_READ` alone or with `ULMK_PERM_WRITE`. Write-only and executable
+areas are rejected. A mapping authorizes access; hardware windows may be
+loaded only on first use. Access outside the permitted ranges can fault.
+Static user data can be shared; do not assume every global is thread-private.
 
-The MPU holds a few static windows (user text, user `.data`/`.bss`, MMIO) plus
-the running thread's stack.  Any other access faults; the kernel looks the
-address up in the current thread's areas and, if one grants the access, loads a
-window for it and resumes the thread.  Otherwise the thread is killed with the
-usual fault policy.  Kernel mode bypasses the MPU entirely.
-
-A grant derives the target's area from the granter's.  Revoking, unmapping or
-freeing an area removes everything derived from it, in any thread.  A thread
-that exits or is killed drops its own areas only: what it granted stays valid
-until revoked or freed by the owner.
+**Target limitation:** four-DPR TriCore QEMU pins one physical area per
+thread and shares a static RAM window for stacks and heap. It exercises
+claims and grants but cannot demonstrate physical heap isolation. Validate
+that property on a target with private mappings.
 
 ### `ulmk_malloc` / `ulmk_free`
 
 ```c
 void *ulmk_malloc(size_t size);
-int   ulmk_free(void *ptr);
+void *ulmk_heap_map(size_t size, uint32_t perms);
+int ulmk_free(void *ptr);
 ```
 
-`ulmk_malloc()` is `ulmk_mem_map(NULL, size, READ | WRITE, ULMK_MMAP_ANON)`:
-one syscall, one area, aligned to the MPU granule.  Requires `ULMK_CAP_HEAP`;
-returns NULL on failure (including `size == 0`).  `ulmk_free()` unmaps the
-block and revokes every grant made from it.
+`ulmk_malloc` requests an anonymous read/write area. The [SDK allocator](../components/ulmk_heap/heap.c)
+rounds to the protection granule and tries aligned positions in `USER_HEAP`
+using next fit. The cursor is a hint, not a reservation. A claim requires
+both `ULMK_CAP_HEAP` and the bank's ID. Zero size, an absent bank, missing
+rights, exhaustion or failure to find a contiguous range return `NULL`.
+Fragmentation can increase search time; allocate outside critical paths.
 
----
+Pass the original base to `ulmk_free`, which unmaps the block and revokes
+derived grants. Thread death instead drops that thread's references; a
+surviving grant can keep the block live. After the last reference and remote
+invalidations, the range is cleared before reuse. See [heap cases](../tests/sdk_suite/mem_heap/root_thread.c).
 
-### `ulmk_mem_map`
+### `ulmk_mem_map_resource` / `ulmk_mem_map`
 
 ```c
+void *ulmk_mem_map_resource(uint32_t id, uint32_t perms);
 void *ulmk_mem_map(void *hint, size_t size, uint32_t perms, uint32_t flags);
 ```
 
-Maps a memory region.  Flags:
+Prefer the ID helper for an entire resource. Both return the base or `NULL`.
+Select exactly one flag. Physical mappings require a catalogue, a delegated
+ID and the operation appropriate to its kind. An address-based request
+must have aligned base and length and fit in **one** resource.
 
-| Flag | Meaning |
-|------|---------|
-| `ULMK_MMAP_ANON` | Private block from the kernel heap (requires `ULMK_CAP_HEAP`) |
-| `ULMK_MMAP_PERIPH` | Map a peripheral MMIO region (requires `ULMK_CAP_MAP_PERIPH`) |
-| `ULMK_MMAP_SHARED` | Map a fixed physical window (SDRAM, framebuffer, …); requires `ULMK_CAP_MAP_SHARED`. Arch MPU uses `ULMK_REGION_SHARED` (ARMv7-M: Normal WB non-shareable for FMC/LTDC — clean D-cache before LTDC/DMA; not `ULMK_MMAP_PERIPH`) |
+| Flag | Inputs and restrictions |
+|---|---|
+| `ULMK_MMAP_RESOURCE` | ID as `hint`, size 0; the helper selects this form. Kind determines the checks below. |
+| `ULMK_MMAP_PERIPH` | Physical MMIO address and length; `DRIVER` and `ULMK_CAP_MAP_PERIPH` |
+| `ULMK_MMAP_SHARED` | Physical memory address and length, e.g. SDRAM; `ULMK_CAP_MAP_SHARED` |
+| `ULMK_MMAP_ANON` | C wrapper ignores `hint` and calls `ulmk_heap_map`. Only this mode can claim `USER_HEAP`. |
 
----
+### `ulmk_mem_unmap`
+
+```c
+int ulmk_mem_unmap(void *addr, size_t size);
+int ulmk_mem_grant(void *addr, size_t size, ulmk_tid_t target, uint32_t perms);
+int ulmk_mem_revoke(void *addr, ulmk_tid_t target);
+```
+
+Use the exact base and pass the area size. **Neither unmap nor grant
+selects a subrange**: both operate on the entire area found by base.
+Grant creates an alias with requested permissions intersected with the
+source's. A heap recipient needs no heap allocation rights. For a physical
+grant the target already needs the ID, operation and any required privilege.
+
+Revoke removes the target's derived area and all grants below it. It does
+not withdraw an independent resource ID. Unmap removes the caller's area
+and its descendants. Expect `ULMK_ESRCH` for a missing target, `ULMK_EPERM`
+for an unauthorized grant or unrelated mapping, `ULMK_EINVAL` for a bad
+argument or missing target area on revoke. See [cascading revocation](../tests/sdk_suite/mem_revoke/root_thread.c).
 
 ### D-cache maintenance
 
@@ -535,294 +380,118 @@ int ulmk_dcache_invalidate(const void *addr, size_t size);
 int ulmk_dcache_clean_invalidate(const void *addr, size_t size);
 ```
 
-Requires `ULMK_PRIV_DRIVER`.  Implemented only when the arch sets
-`ULMK_ARCH_HAS_CACHE` (ARM Cortex-M7 with `ULMK_BOARD_ENABLE_CPU_CACHE=1`).
-Otherwise the syscalls return `ULMK_ENOTSUP`.  Pass `size == 0` to
-`ulmk_dcache_clean` to clean the entire D-cache (set/way).
-
----
-
-### `ulmk_mem_unmap`
-
-```c
-int ulmk_mem_unmap(void *addr, size_t size);
-```
-
-Unmaps a previously mapped region.
-
----
-
-### `ulmk_mem_grant`
-
-```c
-int ulmk_mem_grant(void *addr, size_t size, ulmk_tid_t target, uint32_t perms);
-```
-
-Grants access to a memory region to `target` thread with the specified
-permissions.  Used to share large buffers between components without copying.
-
----
+`DRIVER` only; unsupported targets return `ULMK_ENOTSUP`. Clean writes
+dirty lines back, invalidate drops cached copies, and the third combines
+both. `clean(addr, 0)` requests a whole-cache clean. Follow the target's
+DMA ownership rules; a grant alone does not make data coherent.
 
 ## 10. IRQ API
-
-Requires `ULMK_PRIV_DRIVER` privilege and `ULMK_CAP_IRQ` capability.
 
 ### `ulmk_irq_bind`
 
 ```c
 int ulmk_irq_bind(uint8_t srpn, ulmk_notif_t notif, uint32_t bit);
-```
-
-Binds hardware interrupt `srpn` to bit `bit` in `notif`.  When the interrupt
-fires, the kernel calls `ulmk_notif_signal(notif, 1u << bit)` from the ISR.
-
-At most `ULMK_CONFIG_MAX_IRQ_BINDINGS` bindings can be active simultaneously.
-
-**Syscall:** `ULMK_SYS_IRQ_BIND` (60).
-
----
-
-### `ulmk_irq_enable` / `ulmk_irq_disable`
-
-```c
+int ulmk_irq_bind_hw(uint8_t srpn, ulmk_notif_t notif, uint32_t bit,
+		     uintptr_t src_reg);
 int ulmk_irq_enable(uint8_t srpn);
 int ulmk_irq_disable(uint8_t srpn);
-```
-
-Enable or disable the SRC for `srpn`.
-
-**Syscalls:** `ULMK_SYS_IRQ_ENABLE` (61), `ULMK_SYS_IRQ_DISABLE` (62).
-
----
-
-### `ulmk_irq_ack`
-
-```c
 int ulmk_irq_ack(uint8_t srpn);
 ```
 
-Clear the pending flag in the SRC for `srpn`.  Must be called after processing
-a level-triggered interrupt to prevent immediate re-entry.
+Use `DRIVER` with `ULMK_CAP_IRQ`. Binding requires both; the current
+enable/disable/ack checks require `DRIVER` and a binding. Use the board's
+source number (1–255) and a **bit index** (0–31), not a mask. `_hw` also
+requires a nonzero fixed source-register address. Duplicate/invalid bindings
+return `ULMK_EINVAL`; `ULMK_CONFIG_MAX_IRQ_BINDINGS` limits slots (`ULMK_ENOSPC`).
 
-**Syscall:** `ULMK_SYS_IRQ_ACK` (63).
-
----
-
-### `ulmk_irq_bind_hw`
-
-```c
-int ulmk_irq_bind_hw(uint8_t srpn, ulmk_notif_t notif, uint32_t bit,
-		     uintptr_t src_reg_addr);
-```
-
-Associate a fixed hardware SRC register (TriCore: absolute address of the
-`SRC_*` register) with `srpn` and deliver `bit` in `notif` when the interrupt
-fires.  Used by board services (timer, UART, etc.) that own a specific SRC.
-
-**Requires:** `ULMK_CAP_IRQ` and `ULMK_PRIV_DRIVER`.
-**Syscall:** `ULMK_SYS_IRQ_BIND_HW` (64).
-
----
+Bind, enable, then wait on `1u << bit` in the worker. Delivery masks the
+source. Service the device and clear its condition **before** `ulmk_irq_ack`
+reopens delivery. Disable stops delivery without freeing the binding.
 
 ### `ulmk_irq_attach` / `ulmk_irq_attach_hw`
 
 ```c
 typedef bool (*ulmk_irq_attach_fn_t)(void *data);
-
 ulmk_notif_t ulmk_irq_attach(uint8_t srpn, ulmk_irq_attach_fn_t fn, void *data);
 ulmk_notif_t ulmk_irq_attach_hw(uint8_t srpn, ulmk_irq_attach_fn_t fn,
-				void *data, uintptr_t src_reg_addr);
+			       void *data, uintptr_t src_reg);
 int ulmk_irq_detach(uint8_t srpn);
 ```
 
-Register a userspace ISR fast-path callback.  **Opt-in** via
-`ULMK_CONFIG_IRQ_ATTACH=1` (default **0**).  When the feature is compiled out,
-`attach` / `attach_hw` / `detach` return `ULMK_ENOTSUP` (as a negative word for
-the attach helpers).  Enabling this opens a trusted ISR path into userspace —
-product responsibility.
+Trusted drivers only. All three require `DRIVER`, `ULMK_CAP_IRQ` and
+`ULMK_CONFIG_IRQ_ATTACH=1` (otherwise `ULMK_ENOTSUP` for authorized callers).
+Attach conflicts with any existing binding. Check **both** failure forms:
+`n == ULMK_NOTIF_INVALID` or `((int32_t)n < 0 && (int32_t)n >= -16)`.
 
-On success a notification object owned by the binding is returned (bit 0); the
-caller may `ulmk_notif_wait` on it.  When the IRQ fires the kernel invokes
-`fn(data)` under the registering thread's memory map:
-
-- return `true` — kernel acknowledges the source and signals the notif (even
-  if no waiter is present);
-- return `false` — callback is responsible for ack/rearm via MMIO (syscalls
-  are rejected with `ULMK_EPERM` inside the callback); no notification.
-
-Conflicts with an existing bind/attach on the same `srpn`.  A fault inside
-the callback kills only the owning thread and tears the binding down.
-
-Syscalls nested from the callback return `ULMK_EPERM` (`in_irq_attach` gate).
-Arch trampolines currently run the callback under the kernel memory map
-(TriCore cannot drop `PSW.IO` without a user-text return path; RISC-V/ARM
-nested ecall/SVC from the IRQ path is unsafe under a user PMP/MPU switch).
-A future user-text trampoline can tighten PRS/MPU isolation further.
-
-**Requires:** `ULMK_CAP_IRQ` and `ULMK_PRIV_DRIVER`.
-**Requires:** `ULMK_CONFIG_IRQ_ATTACH=1`.
-
-**Syscalls:** `ULMK_SYS_IRQ_ATTACH` (65), `ULMK_SYS_IRQ_ATTACH_HW` (66),
-`ULMK_SYS_IRQ_DETACH` (67).
-
-Handle-or-error returns for attach: success is a notification handle (may be a
-high pointer).  Errors are small negative `ULMK_E*` values.  Detect with:
-
-```c
-if (n == ULMK_NOTIF_INVALID ||
-    ((int32_t)n < 0 && (int32_t)n >= -16)) {
-	/* ULMK_ENOTSUP when ULMK_CONFIG_IRQ_ATTACH=0, else EINVAL/… */
-}
-```
-
----
+Enable the source and wait on bit 0 of the returned notification. `fn(data)`
+runs in privileged interrupt context: keep data live; no syscalls, blocking,
+loops, logging, vendor routines or cache maintenance. Return `true` for
+acknowledgement and notification, `false` if the callback handled rearming
+and no wake is needed. Detach disables an attachment and destroys its
+notification; it is not an unbind for ordinary bindings. See [attach example](../tests/sdk_suite/irq_attach/root_thread.c).
 
 ## 11. Timekeeping — Kernel Sleep and Board Timer
 
-The kernel owns a hierarchical **timing wheel** (`kernel/time/timer_wheel.c`)
-driven by the arch periodic tick (`ulmk_arch_tick_init` / `ulmk_kern_timer_tick`).
-Userspace sleeps and timed IPC waits arm timeouts on that wheel.
-
-### `ulmk_sleep_ms` / `ulmk_sleep_cancel` / `ulmk_tick_start`
-
 ```c
-int  ulmk_sleep_ms(uint32_t ms);
-int  ulmk_sleep_cancel(ulmk_tid_t tid);
+int ulmk_sleep_ms(uint32_t ms);
+int ulmk_sleep_cancel(ulmk_tid_t tid);
 void ulmk_tick_start(void);
 ```
 
-- `ulmk_sleep_ms` — block the calling thread for approximately `ms` milliseconds
-  (rounded up to the next tick at `ULMK_CONFIG_TICK_HZ`, typically 1 kHz).
-- `ulmk_sleep_cancel` — wake a sleeper with `ULMK_ECANCELED`.
-- `ulmk_tick_start` — arm the arch tick once (idempotent).  Called from
-  `board_timer_start()` during `board_services_init()`.
+`ulmk_sleep_ms(0)` waits for the next tick. Positive sleep rounds up to
+ticks and adds one because the first may be partial. At 1 kHz, 1 ms expires
+on the second tick; the maximum is 258047 ms. A larger request returns
+`ULMK_EINVAL`. Becoming ready does not guarantee immediate execution.
 
-IPC/notif also expose timeout variants (`ulmk_ep_call_timeout`,
-`ulmk_notif_wait_timeout`) that share the same wheel.
+`DRIVER` can cancel sleep (`ULMK_ESRCH` if missing, `ULMK_EINVAL` if not
+sleeping). The sleeper sees `ULMK_ECANCELED`. Tick startup is a `DRIVER`
+bring-up operation; normally board services handle it. Timed IPC and
+notification waits use the same tick source without sleep's extra tick.
+Use positive timeouts; zero is not a portable polling convention.
 
-**TriCore SMP:** each core arms its own STM CMP0 tick and timing wheel
-(`ulmk_arch_timer_wheel_cpu` → `cpu_id`).  Remote enqueue still uses GPSR IPI
-for prompt wake.  RISC-V/ARM likewise keep a per-CPU wheel with a local tick.
-
-### Board timer wrapper
-
-Boards no longer implement compare-match sleep servers.  `board_timer.c` is a
-thin wrapper:
-
-```c
-ulmk_tid_t board_timer_start(const ulmk_boot_info_t *info);
-void       board_timer_sleep_us(uint32_t us);
-```
-
-`board_timer_start` maps any board-needed timer MMIO (e.g. TIM0 readback) and
-calls `ulmk_tick_start()`.  `board_timer_sleep_us` converts µs → ms and calls
-`ulmk_sleep_ms`.
-
-### Board console
-
-`board_console_putc` / `puts` / `printf` go through an IPC **console server**
-so SMP output is line-atomic.  On TC275 the server sits on top of ASCLIN;
-on QEMU it owns the virt/UART MMIO.
+**Board example:** the [QEMU TC3xx timer](../boards/qemu_tc3xx/board_timer.c)
+rounds `board_timer_sleep_us` to milliseconds. Neither that wrapper nor
+the board console is a microkernel syscall.
 
 ## 12. Syscall Number Table
 
-Defined in `include/ulmk/syscall_nr.h`.  Single source of truth for both
-userspace wrappers and the kernel router.
+[`syscall_nr.h`](../include/ulmk/syscall_nr.h) defines the sparse ABI.
+Read each row left to right, one symbol per consecutive number. Use the
+wrappers, not hard-coded numbers. `ULMK_SYS_MAX` (128) is exclusive.
 
-Numbers are sparse on purpose — room for additions per group without
-renumbering.  Router upper bound: `ULMK_SYS_MAX = 128`.
+| Number | Symbol suffix after `ULMK_SYS_` |
+|---|---|
+| 1–3 | `MMAP`, `MUNMAP`, `MEM_GRANT` |
+| 4–6 | `DCACHE_CLEAN`, `DCACHE_INVALIDATE`, `DCACHE_CLEAN_INV` |
+| 7–8 | Retired |
+| 9 | `MEM_REVOKE` |
+| 10–15 | `YIELD`, `EXIT`, `SLEEP`, `SLEEP_CANCEL`, `EP_CALL_TIMEOUT`, `TICK_START` |
+| 20–22 | `THREAD_SELF`, `CPU_ID`, `WCET_BIND` |
+| 30–33 | `EP_CREATE`, `EP_CALL`, `EP_RECV`, `EP_REPLY` |
+| 34–37 | `EP_REPLY_RECV`, `EP_GRANT`, `EP_RECV_OR_NOTIF`, `EP_DESTROY` |
+| 40–45 | `NOTIF_CREATE`, `NOTIF_SIGNAL`, `NOTIF_WAIT`, `NOTIF_POLL`, `NOTIF_DESTROY`, `NOTIF_WAIT_TIMEOUT` |
+| 60–63 | `IRQ_BIND`, `IRQ_ENABLE`, `IRQ_DISABLE`, `IRQ_ACK` |
+| 64–67 | `IRQ_BIND_HW`, `IRQ_ATTACH`, `IRQ_ATTACH_HW`, `IRQ_DETACH` |
+| 70–75 | `THREAD_SPAWN`, `THREAD_KILL`, `THREAD_SUSPEND`, `THREAD_RESUME`, `THREAD_SET_PRIO`, `THREAD_GET_PRIO` |
+| 80–82 | `PROC_CREATE`, `PROC_DESTROY`, `PROC_ADD_REGION` (reserved) |
+| 83 | `PROC_GRANT_CAP` |
+| 84 | `PROC_GRANT_IRQ` (reserved) |
 
-| Nr | Symbol | Privilege / cap | API |
-|----|--------|-----------------|-----|
-| 1 | `ULMK_SYS_MMAP` | `CAP_HEAP` / `CAP_MAP_PERIPH` / `CAP_MAP_SHARED` per flag | `ulmk_mem_map`, `ulmk_malloc` |
-| 2 | `ULMK_SYS_MUNMAP` | owner | `ulmk_mem_unmap`, `ulmk_free` |
-| 3 | `ULMK_SYS_MEM_GRANT` | owner | `ulmk_mem_grant` |
-| 4–6 | `ULMK_SYS_DCACHE_*` | DRIVER | `ulmk_dcache_clean` / `_invalidate` / `_clean_invalidate` |
-| 7–8 | *(retired)* | — | former per-thread slab heap |
-| 9 | `ULMK_SYS_MEM_REVOKE` | owner | `ulmk_mem_revoke` |
-| 10 | `ULMK_SYS_YIELD` | any | `ulmk_thread_yield` |
-| 11 | `ULMK_SYS_EXIT` | any | `ulmk_thread_exit` |
-| 12 | `ULMK_SYS_SLEEP` | any | `ulmk_sleep_ms` |
-| 13 | `ULMK_SYS_SLEEP_CANCEL` | any | `ulmk_sleep_cancel` |
-| 14 | `ULMK_SYS_EP_CALL_TIMEOUT` | any | `ulmk_ep_call_timeout` |
-| 15 | `ULMK_SYS_TICK_START` | any | `ulmk_tick_start` |
-| 20 | `ULMK_SYS_THREAD_SELF` | any | `ulmk_thread_self` |
-| 21 | `ULMK_SYS_CPU_ID` | any | `ulmk_cpu_id` |
-| 22 | `ULMK_SYS_WCET_BIND` | any | `ulmk_wcet_bind` |
-| 30 | `ULMK_SYS_EP_CREATE` | any | `ulmk_ep_create` |
-| 31 | `ULMK_SYS_EP_CALL` | any | `ulmk_ep_call` |
-| 32 | `ULMK_SYS_EP_RECV` | any | `ulmk_ep_recv` |
-| 33 | `ULMK_SYS_EP_REPLY` | any | `ulmk_ep_reply` |
-| 34 | `ULMK_SYS_EP_REPLY_RECV` | any | `ulmk_ep_reply_recv` |
-| 35 | `ULMK_SYS_EP_GRANT` | any | `ulmk_ep_grant` |
-| 36 | `ULMK_SYS_EP_RECV_OR_NOTIF` | any | `ulmk_ep_recv_or_notif` |
-| 37 | `ULMK_SYS_EP_DESTROY` | any | `ulmk_ep_destroy` |
-| 40 | `ULMK_SYS_NOTIF_CREATE` | any | `ulmk_notif_create` |
-| 41 | `ULMK_SYS_NOTIF_SIGNAL` | any | `ulmk_notif_signal` |
-| 42 | `ULMK_SYS_NOTIF_WAIT` | any | `ulmk_notif_wait` |
-| 43 | `ULMK_SYS_NOTIF_POLL` | any | `ulmk_notif_poll` |
-| 44 | `ULMK_SYS_NOTIF_DESTROY` | any | `ulmk_notif_destroy` |
-| 45 | `ULMK_SYS_NOTIF_WAIT_TIMEOUT` | any | `ulmk_notif_wait_timeout` |
-| 60 | `ULMK_SYS_IRQ_BIND` | DRIVER + `CAP_IRQ` | `ulmk_irq_bind` |
-| 61 | `ULMK_SYS_IRQ_ENABLE` | DRIVER | `ulmk_irq_enable` |
-| 62 | `ULMK_SYS_IRQ_DISABLE` | DRIVER | `ulmk_irq_disable` |
-| 63 | `ULMK_SYS_IRQ_ACK` | DRIVER | `ulmk_irq_ack` |
-| 64 | `ULMK_SYS_IRQ_BIND_HW` | DRIVER + `CAP_IRQ` | `ulmk_irq_bind_hw` |
-| 65 | `ULMK_SYS_IRQ_ATTACH` | DRIVER + `CAP_IRQ`; needs `ULMK_CONFIG_IRQ_ATTACH=1` | `ulmk_irq_attach` |
-| 66 | `ULMK_SYS_IRQ_ATTACH_HW` | DRIVER + `CAP_IRQ`; needs `ULMK_CONFIG_IRQ_ATTACH=1` | `ulmk_irq_attach_hw` |
-| 67 | `ULMK_SYS_IRQ_DETACH` | DRIVER + `CAP_IRQ`; needs `ULMK_CONFIG_IRQ_ATTACH=1` | `ulmk_irq_detach` |
-| 70 | `ULMK_SYS_THREAD_SPAWN` | DRIVER + `CAP_SPAWN` | `ulmk_thread_create` |
-| 71 | `ULMK_SYS_THREAD_KILL` | DRIVER + `CAP_KILL` | `ulmk_thread_kill` |
-| 72 | `ULMK_SYS_THREAD_SUSPEND` | DRIVER | `ulmk_thread_suspend` |
-| 73 | `ULMK_SYS_THREAD_RESUME` | DRIVER | `ulmk_thread_resume` |
-| 74 | `ULMK_SYS_THREAD_SET_PRIO` | DRIVER | `ulmk_thread_priority_set` |
-| 75 | `ULMK_SYS_THREAD_GET_PRIO` | DRIVER | `ulmk_thread_priority_get` |
-| 80 | `ULMK_SYS_PROC_CREATE` | DRIVER | *(reserved / process mgmt)* |
-| 81 | `ULMK_SYS_PROC_DESTROY` | DRIVER | *(reserved / process mgmt)* |
-| 82 | `ULMK_SYS_PROC_ADD_REGION` | DRIVER | *(reserved / process mgmt)* |
-| 83 | `ULMK_SYS_PROC_GRANT_CAP` | DRIVER + `CAP_GRANT_CAP` | `ulmk_cap_grant` |
-| 84 | `ULMK_SYS_PROC_GRANT_IRQ` | DRIVER | *(reserved)* |
-
-Group summary:
-
-```
- 1–8   Memory / heap
-10–15  Scheduling / time / timed IPC
-20–22  Thread query / WCET
-30–37  IPC endpoints
-40–45  Notifications
-60–67  IRQ (IO ≥ 1)
-70–75  Thread management (IO ≥ 1)
-80–84  Process / capability (IO ≥ 1)
-```
-
-While `ulmk_irq_in_attach()` is true (userspace ISR callback running), the
-router rejects **all** nested syscalls with `ULMK_EPERM`.
-
-When `ULMK_CONFIG_IRQ_ATTACH=0`, syscalls 65–67 still exist in the ABI but
-return `ULMK_ENOTSUP` from the kernel handlers.
-
----
+The raw anonymous `MMAP` request takes an aligned base and size chosen by
+the SDK, unlike the public C `hint`. Register conventions belong to the
+[porting documentation](en/porting/index.md).
 
 ## 13. Capability Grant API
-
-### `ulmk_cap_grant`
 
 ```c
 int ulmk_cap_grant(ulmk_tid_t target, uint32_t caps);
 ```
 
-Grants the capability bits in `caps` to `target`.  The caller must itself hold
-`ULMK_CAP_GRANT_CAP`.  The root thread starts with `ULMK_CAP_ALL`.
-
-Typical boot pattern:
-
-```c
-ulmk_tid_t driver = ulmk_thread_create(&driver_attr);
-ulmk_cap_grant(driver, ULMK_CAP_IRQ | ULMK_CAP_MAP_PERIPH);
-```
-
----
+The caller needs `DRIVER`, `ULMK_CAP_GRANT_CAP` and every requested flag.
+An unknown or unavailable bit returns `ULMK_EPERM` without a partial grant;
+a missing target returns `ULMK_ESRCH`. Success adds flags only. It does not
+raise privilege, add resource IDs or establish mappings. Set rights needed
+at first use **before creation**, not in a racing follow-up call.
 
 ## 14. Boot Entry Point
 
@@ -830,15 +499,12 @@ ulmk_cap_grant(driver, ULMK_CAP_IRQ | ULMK_CAP_MAP_PERIPH);
 void ulmk_root_thread(const ulmk_boot_info_t *info);
 ```
 
-User-provided strong symbol.  Called by the kernel as the first and only
-userspace context.  Runs at `ULMK_PRIV_DRIVER` with `ULMK_CAP_ALL`.
+Provide exactly one strong definition. Root is the first application
+thread, running as `DRIVER` with all operation flags. Treat `info` as
+borrowed for bootstrap only; copy needed values into persistent storage
+before starting children. Start services in dependency order. Never return:
+call `ulmk_thread_exit()` when done or continue serving requests.
 
-Rules:
-- Must never return.  Call `ulmk_thread_exit()` when bootstrapping is complete.
-- Valid for the duration of `ulmk_root_thread()` only — copy `info` fields before
-  spawning threads.
-- Is the only thread in existence at entry; all other threads are created here
-  or by threads created here.
-
-See `docs/component_spec.md` for the component init convention and
-`docs/application_development_guide.md` for a worked example.
+Next: follow the [root example](../components/hello_world/src/root_thread.c),
+[build an application](application_development_guide.md) or consult the
+[developer guide](en/developer-guide/index.md) for implementation details.

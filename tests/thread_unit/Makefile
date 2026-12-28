@@ -8,13 +8,17 @@ CFLAGS := \
     -Wall -Wextra \
     -Wno-unused-parameter \
     -DTHREAD_UNIT_TEST \
+    -DUL_UNIT_TEST=1 \
     -I$(STUBINC) \
     -I$(ROOT) \
     -g -O0
 
 SRCS := \
     thread_unit_test.c \
-    $(ROOT)/kernel/thread/thread.c
+    $(ROOT)/kernel/thread/thread.c \
+    $(ROOT)/kernel/percpu/klock.c \
+    $(ROOT)/kernel/time/sleep.c \
+    $(ROOT)/kernel/time/timer_wheel.c
 
 .PHONY: all run clean
 

@@ -87,6 +87,11 @@ jobs:
           docker pull "$IMG"
           docker tag  "$IMG" ulipe-microkernel:dev
 
+      - name: Check documentation links and language pairs
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
+            ulipe-microkernel:dev python3 tools/docs.py
+
       - name: Build kernel (hello_world)
         run: |
           python3 tools/dev.py build --no-components --component hello_world
@@ -221,6 +226,9 @@ jobs:
 
       - name: Run SDK suite
         run: python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt --json-dir ci-results/e2e-riscv
+
+      - name: Check boot banner modes
+        run: python3 tools/dev.py tests integ --board boards/qemu_riscv_virt --test boot_banner --json-dir ci-results/e2e-riscv
 
       - name: Upload RISC-V results
         if: always()

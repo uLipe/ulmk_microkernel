@@ -18,8 +18,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <ulmk/microkernel.h>
+#include <ulmk/resources.h>
+#include <board_config.h>
 #include <board_services.h>
 #include <board_console.h>
+
+#define QEMU_CLOCK_ID	2u
 
 /* ------------------------------------------------------------------------- */
 /* Reporting                                                                 */
@@ -260,6 +264,51 @@ static void test_notif(void)
 	CHECK("notif_destroy", ulmk_notif_destroy(n) == ULMK_OK);
 }
 
+static void test_shared_ram(const ulmk_boot_resource_t *ram)
+{
+	volatile uint32_t *p;
+	size_t last;
+
+	if (!ram || ram->kind != ULMK_RESOURCE_RAM ||
+	    ram->base != ULMK_DT_SHARED_RAM_BASE || ram->size != ULMK_DT_SHARED_RAM_SIZE) {
+		CHECK("shared RAM descriptor", 0);
+		return;
+	}
+	p = ulmk_mem_map((void *)ram->base, ram->size,
+			 ULMK_PERM_READ | ULMK_PERM_WRITE, ULMK_MMAP_SHARED);
+	if ((uintptr_t)p != ram->base) {
+		CHECK("shared RAM mapping", 0);
+		return;
+	}
+	last = ram->size / sizeof(*p) - 1u;
+	p[0] = 0x12345678u;
+	p[last] = 0x87654321u;
+	CHECK("shared RAM bounds", p[0] == 0x12345678u && p[last] == 0x87654321u);
+	CHECK("shared RAM unmap", ulmk_mem_unmap((void *)p, ram->size) == ULMK_OK);
+}
+
+static void test_clock_mmio(const ulmk_boot_resource_t *clock)
+{
+	volatile uint32_t *reg;
+
+	if (!clock || clock->kind != ULMK_RESOURCE_MMIO ||
+	    clock->base != ULMK_BOARD_PERIPH_BASE ||
+	    clock->size != ULMK_BOARD_PERIPH_SIZE) {
+		CHECK("clock descriptor", 0);
+		return;
+	}
+	reg = ulmk_mem_map((void *)clock->base, clock->size,
+			   ULMK_PERM_READ, ULMK_MMAP_PERIPH);
+	if ((uintptr_t)reg != clock->base) {
+		CHECK("clock mapping", 0);
+		return;
+	}
+	/* A successful map alone does not exercise a lazy MPU window. */
+	(void)*reg;
+	CHECK("clock MMIO read/unmap",
+	      ulmk_mem_unmap((void *)reg, clock->size) == ULMK_OK);
+}
+
 static void test_memory(void)
 {
 	volatile uint32_t *p;
@@ -271,6 +320,11 @@ static void test_memory(void)
 	if (map_ok((const void *)p)) {
 		p[0] = 0xdeadbeefu;
 		CHECK("mem_map read/write", p[0] == 0xdeadbeefu);
+		CHECK("grant rejects write-only",
+		      ulmk_mem_grant((void *)p, 256u, g_target, ULMK_PERM_WRITE) == ULMK_EINVAL);
+		CHECK("grant rejects executable data",
+		      ulmk_mem_grant((void *)p, 256u, g_target,
+				     ULMK_PERM_READ | ULMK_PERM_EXEC) == ULMK_EINVAL);
 		CHECK("mem_grant",
 		      ulmk_mem_grant((void *)p, 256u, g_target,
 				     ULMK_PERM_READ | ULMK_PERM_WRITE) == ULMK_OK);
@@ -334,9 +388,26 @@ static void test_capabilities(void)
 
 void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
+	const ulmk_boot_resource_t *ram;
+	const ulmk_boot_resource_t *console;
+	const ulmk_boot_resource_t *clock;
+	int valid;
+
+	ram = ulmk_boot_resource(info, ULMK_RESOURCE_ID_SHARED_RAM);
+	console = ulmk_boot_resource(info, ULMK_RESOURCE_ID_CONSOLE);
+	clock = ulmk_boot_resource(info, QEMU_CLOCK_ID);
+	valid = info && info->resource_mask == ULMK_RESOURCE_MASK &&
+		!info->mem_count && ULMK_RESOURCE_ID_CONSOLE == 1u &&
+		!!ulmk_boot_resource(info, 63u) == !!(ULMK_RESOURCE_MASK >> 63) &&
+		!ulmk_boot_resource(info, ULMK_RESOURCE_LIMIT);
 	board_services_init(info);
 
 	board_console_puts("SDK_TEST: begin\n");
+	CHECK("root inventory", valid);
+	test_shared_ram(ram);
+	test_clock_mmio(clock);
+	CHECK("console MMIO", console && console->kind == ULMK_RESOURCE_MMIO &&
+	      console->base == ULMK_DT_CONSOLE_BASE && console->size == ULMK_DT_CONSOLE_SIZE);
 
 	test_thread_api();
 	test_ipc();

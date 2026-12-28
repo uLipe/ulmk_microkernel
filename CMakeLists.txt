@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 # -DULMK_CHIP_DIR on the cmake command line (see tools/dev.py).
 
 project(ulmk
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Minimal capability-based microkernel"
     LANGUAGES C ASM)
 
@@ -70,12 +70,15 @@ endif()
 
 find_program(ULMK_PYTHON NAMES python3 python REQUIRED)
 
+include(cmake/resources.cmake)
+
 execute_process(
     COMMAND "${ULMK_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_config.py"
         --out-dir "${CMAKE_BINARY_DIR}/generated"
         --board-config "${ULMK_CHIP_DIR}/board_config.h"
         --set "ULMK_CONFIG_MAX_IRQ_BINDINGS=${ULMK_CONFIG_MAX_IRQ_BINDINGS}"
         --set "ULMK_CONFIG_DEBUG_PRINTK=${ULMK_CONFIG_DEBUG_PRINTK}"
+        --set "ULMK_CONFIG_BOOT_BANNER=${ULMK_CONFIG_BOOT_BANNER}"
         --set "ULMK_CONFIG_SYSCALL_WCET=${ULMK_CONFIG_SYSCALL_WCET}"
         --set "ULMK_CONFIG_ENABLE_SMP=${ULMK_CONFIG_ENABLE_SMP}"
         --set "ULMK_CONFIG_TICK_HZ=${ULMK_CONFIG_TICK_HZ}"
@@ -84,6 +87,7 @@ execute_process(
         --set "ULMK_CONFIG_BOARD_IRQ_CTRL=${ULMK_CONFIG_BOARD_IRQ_CTRL}"
         --set "ULMK_CONFIG_BOARD_IRQ_CLAIM=${ULMK_CONFIG_BOARD_IRQ_CLAIM}"
         --set "ULMK_CONFIG_BOARD_PMP_EXTRA=${ULMK_CONFIG_BOARD_PMP_EXTRA}"
+        --set "ULMK_CONFIG_BOARD_RESOURCES=${ULMK_CONFIG_BOARD_RESOURCES}"
         --set "ULMK_CONFIG_SIM_EXIT=${ULMK_CONFIG_SIM_EXIT}"
         --set "ULMK_CONFIG_FPU=${ULMK_CONFIG_FPU}"
         --set "ULMK_CONFIG_MMU=${ULMK_CONFIG_MMU}"
@@ -219,6 +223,7 @@ if(ULMK_SDK)
     add_library(ulmk_board STATIC
         ${ULMK_ARCH_EXE_SOURCES}
         ${_ULMK_BOARD_SRCS}
+        ${CMAKE_SOURCE_DIR}/components/ulmk_heap/heap.c
         ${CMAKE_SOURCE_DIR}/kernel/init/user_entry.c)
 
     target_include_directories(ulmk_board PRIVATE
@@ -272,6 +277,7 @@ else()
     set(_ulmk_exe_sources
         ${ULMK_ARCH_EXE_SOURCES}
         ${_ULMK_BOARD_SRCS}
+        ${CMAKE_SOURCE_DIR}/components/ulmk_heap/heap.c
         ${CMAKE_SOURCE_DIR}/kernel/init/user_entry.c)
 
     if("${_ULMK_ROOT_THREAD_COMP}" STREQUAL "")
@@ -301,4 +307,25 @@ else()
     add_custom_command(TARGET ulmk POST_BUILD
         COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:ulmk>"
         COMMENT "Memory usage")
+endif()
+
+if(ULMK_CONFIG_BOOT_BANNER AND ULMK_CONFIG_DEBUG_PRINTK)
+    if(NOT DEFINED ULMK_BOARD_NAME)
+        get_filename_component(ULMK_BOARD_NAME "${ULMK_CHIP_DIR}" NAME)
+    endif()
+    # Refresh even when HEAD changes without a CMake reconfigure.
+    add_custom_target(ulmk_banner
+        COMMAND "${CMAKE_COMMAND}"
+            "-DVERSION=${PROJECT_VERSION}" "-DARCH=${ULMK_ARCH}"
+            "-DCPU=${ULMK_BOARD_CPU}" "-DBOARD=${ULMK_BOARD_NAME}"
+            "-DOUT=${CMAKE_BINARY_DIR}/generated/ulmk/boot_banner.h"
+            -P "${CMAKE_SOURCE_DIR}/cmake/boot_banner.cmake"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/generated/ulmk/boot_banner.h"
+        VERBATIM)
+    add_dependencies(ulmk_kernel ulmk_banner)
+    if(ULMK_SDK)
+        add_dependencies(ulmk_board ulmk_banner)
+    else()
+        add_dependencies(ulmk ulmk_banner)
+    endif()
 endif()

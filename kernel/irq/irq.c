@@ -350,9 +350,9 @@ void ulmk_kern_irq_attach_fault(void)
 	if (owner && owner->state != UL_THREAD_STATE_DEAD) {
 		ulmk_printk("TRAP: irq attach fault - killing tid=%u\n",
 			    (unsigned)owner->tid);
-		owner->state = UL_THREAD_STATE_DEAD;
-		ulmk_sched_dequeue(owner);
-		ulmk_sched_set_dead_for_cleanup(owner);
+		if ((int32_t)ulmk_kern_thread_kill(owner->tid) != ULMK_OK) {
+			ulmk_kern_trap_panic();
+		}
 	}
 
 	ulmk_arch_mpu_switch(NULL, 0u, 0u);

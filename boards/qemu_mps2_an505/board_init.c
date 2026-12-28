@@ -11,6 +11,7 @@
  */
 
 #include <stdint.h>
+#include <ulmk/resources.h>
 
 /*
  * IoTKit Secure Privilege Control block (SPCTRL, Secure alias 0x50080000).
@@ -20,7 +21,7 @@
  * in this port, so allow secure unprivileged access to all APB/AHB peripheral
  * ports by setting every *SPPPC* control bit.
  */
-#define SPCTRL_BASE		0x50080000u
+#define SPCTRL_BASE		ULMK_DT_SPCTRL_BASE
 #define SPCTRL_AHBSPPPC0	(SPCTRL_BASE + 0x90u)
 #define SPCTRL_AHBSPPPCEXP0	(SPCTRL_BASE + 0xA0u)
 #define SPCTRL_APBSPPPC0	(SPCTRL_BASE + 0xB0u)

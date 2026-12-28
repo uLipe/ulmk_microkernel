@@ -27,3 +27,9 @@
     _small_data2_ = ORIGIN(KERNEL_FLASH) + 0x8000;   /* → A1, A9 */
     _small_data3_ = ORIGIN(KERNEL_RAM)   + 0x8000;
     _small_data4_ = ORIGIN(KERNEL_FLASH) + 0x8000;
+
+    /* Crossing A0 can hang the first return to user mode. */
+    ULMK_ISR_STACK_BOUNDARY = _small_data_;
+    ASSERT(_ulmk_isr_stack_top <= _small_data_ ||
+           _ulmk_isr_stack_bottom >= _small_data_,
+           "ISR stack overlaps TriCore _small_data_ anchor at RAM+0x8000")

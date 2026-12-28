@@ -1,10 +1,5 @@
 /* boards/qemu_mps2_an500/memory.ld — Layer 3 chip input for QEMU mps2-an500. */
-MEMORY {
-	KERNEL_FLASH  (rx)  : ORIGIN = 0x00000000, LENGTH = 512K
-	KERNEL_RAM    (rwx) : ORIGIN = 0x20000000, LENGTH = 1024K
-	SHARED_RAM    (rwx) : ORIGIN = 0x20100000, LENGTH = 256K
-	PERIPH        (rw)  : ORIGIN = 0x40000000, LENGTH = 256M
-}
+/* MEMORY is generated from dts/board.dts. */
 
 ULMK_KERNEL_STACK_SIZE = 0x1000;
 ULMK_ISR_STACK_SIZE    = 0x0800;

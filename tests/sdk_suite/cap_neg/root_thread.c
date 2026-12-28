@@ -5,9 +5,12 @@
 #include "sdk_test_util.h"
 #include "board_config.h"
 
-#ifndef ULMK_BOARD_PERIPH_BASE
-#define ULMK_BOARD_PERIPH_BASE	0xF0000000u
-#endif
+#include <ulmk/resources.h>
+
+#define OWN_ID		ULMK_RESOURCE_ID_CONSOLE
+#define OTHER_ID	2u	/* timer or RTC on every CI board */
+#define PROBE_ARMED	0x40u
+#define PROBE_ALIVE	0x80u
 
 static int g_pass;
 static int g_fail;
@@ -24,6 +27,9 @@ static volatile int g_drv_kill_eperm;
 static volatile int g_drv_cap_eperm;
 static volatile int g_drv_irq_ok;
 static volatile int g_drv_mmap_ok;
+static volatile int g_drv_other_denied;
+static volatile int g_drv_kind_denied;
+static const ulmk_boot_resource_t *g_other;
 static ulmk_tid_t g_victim;
 
 static void check(const char *name, int ok)
@@ -79,8 +85,7 @@ static void user_probe(void *arg)
 	if (n != ULMK_NOTIF_INVALID)
 		ulmk_notif_destroy(n);
 	g_user_heap_eperm = (ulmk_malloc(64u) == NULL);
-	p = ulmk_mem_map((void *)(uintptr_t)ULMK_BOARD_PERIPH_BASE, 64u,
-			 ULMK_PERM_READ | ULMK_PERM_WRITE, ULMK_MMAP_PERIPH);
+	p = ulmk_mem_map_resource(OWN_ID, ULMK_PERM_READ);
 	g_user_mmap_eperm = (p == NULL);
 	g_user_cap_eperm = is_eperm(ulmk_cap_grant(g_victim, ULMK_CAP_SPAWN));
 	ulmk_notif_signal(g_done, 0x1u);
@@ -110,19 +115,143 @@ static void driver_probe(void *arg)
 		       (ulmk_irq_bind(6u, n, 0u) == ULMK_OK);
 	if (n != ULMK_NOTIF_INVALID)
 		ulmk_notif_destroy(n);
-	p = ulmk_mem_map((void *)(uintptr_t)ULMK_BOARD_PERIPH_BASE, 64u,
-			 ULMK_PERM_READ | ULMK_PERM_WRITE, ULMK_MMAP_PERIPH);
-	g_drv_mmap_ok = sdk_map_ok(p);
-	if (g_drv_mmap_ok)
-		(void)ulmk_mem_unmap(p, 64u);
+	g_drv_other_denied = !ulmk_mem_map_resource(OTHER_ID, ULMK_PERM_READ) &&
+		!ulmk_mem_map((void *)g_other->base, g_other->size, ULMK_PERM_READ,
+			      ULMK_MMAP_PERIPH) &&
+		!ulmk_mem_map_resource(ULMK_RESOURCE_ID_SHARED_RAM, ULMK_PERM_READ);
+	g_drv_kind_denied = !ulmk_mem_map((void *)ULMK_DT_CONSOLE_BASE,
+					  ULMK_DT_CONSOLE_SIZE, ULMK_PERM_READ,
+					  ULMK_MMAP_SHARED);
+	p = ulmk_mem_map_resource(OWN_ID, ULMK_PERM_READ | ULMK_PERM_WRITE);
+	g_drv_mmap_ok = (uintptr_t)p == ULMK_DT_CONSOLE_BASE &&
+			ulmk_mem_unmap(p, ULMK_DT_CONSOLE_SIZE) == ULMK_OK;
 	ulmk_notif_signal(g_done, 0x2u);
 	ulmk_thread_exit();
+}
+
+static void read_other(void *arg)
+{
+	if (ulmk_notif_signal(g_done, PROBE_ARMED) != ULMK_OK) {
+		ulmk_thread_exit();
+	}
+	(void)*(volatile uint32_t *)arg;
+	if (ulmk_notif_signal(g_done, PROBE_ALIVE) != ULMK_OK) {
+		sdk_puts("cap_neg: FAIL\n");
+	}
+	ulmk_thread_exit();
+}
+
+static int access_faults(ulmk_thread_attr_t *attr)
+{
+	ulmk_tid_t tid;
+	uint32_t bits;
+
+	tid = ulmk_thread_create(attr);
+	/* Load the owner's window immediately before switching to the probe. */
+	(void)*(volatile uint32_t *)attr->arg;
+	return tid && !tid_is_eperm(tid) &&
+	       ulmk_notif_wait_timeout(g_done, PROBE_ARMED, &bits, 100u) == ULMK_OK &&
+	       ulmk_notif_wait_timeout(g_done, PROBE_ALIVE, &bits, 50u) == ULMK_ETIMEOUT &&
+	       ulmk_thread_priority_get(tid) == ULMK_ESRCH;
+}
+
+static void check_mmio(void)
+{
+	ulmk_thread_attr_t a = {
+		.name = "dprobe", .entry = driver_probe, .priority = 10u,
+		.stack_size = 2048u, .privilege = ULMK_PRIV_DRIVER,
+		.caps = ULMK_CAP_MAP_PERIPH | ULMK_CAP_MAP_SHARED | ULMK_CAP_IRQ,
+		.resource_mask = UINT64_C(1) << OWN_ID,
+	};
+	uint32_t bits;
+	ulmk_tid_t tid;
+	void *other;
+
+	CHECK("mmio_extent", !ulmk_mem_map((void *)ULMK_DT_CONSOLE_BASE,
+					   ULMK_DT_CONSOLE_SIZE * 2u,
+					   ULMK_PERM_READ, ULMK_MMAP_PERIPH));
+	CHECK("mmio_nx", !ulmk_mem_map_resource(OWN_ID, ULMK_PERM_READ | ULMK_PERM_EXEC));
+	CHECK("bad_id", !ulmk_mem_map_resource(64u, ULMK_PERM_READ));
+	other = ulmk_mem_map_resource(OTHER_ID, ULMK_PERM_READ);
+	CHECK("mmio_owner", g_other && (uintptr_t)other == g_other->base);
+	if (!g_other || (uintptr_t)other != g_other->base) {
+		return;
+	}
+	tid = ulmk_thread_create(&a);
+	CHECK("mmio_grant_denied", tid && !tid_is_eperm(tid) &&
+	      ulmk_mem_grant(other, g_other->size, tid, ULMK_PERM_READ) == ULMK_EPERM);
+	CHECK("dprobe", ulmk_notif_wait_timeout(g_done, 2u, &bits, 100u) == ULMK_OK);
+	CHECK("d_spawn", g_drv_spawn_eperm);
+	CHECK("d_kill", g_drv_kill_eperm);
+	CHECK("d_cap", g_drv_cap_eperm);
+	CHECK("d_irq_ok", g_drv_irq_ok);
+	CHECK("d_mmap_ok", g_drv_mmap_ok);
+	CHECK("mmio_other_denied", g_drv_other_denied);
+	CHECK("mmio_kind_denied", g_drv_kind_denied);
+
+	a.entry = read_other;
+	a.arg = other;
+	CHECK("mmio_direct_fault", access_faults(&a));
+	a.privilege = ULMK_PRIV_USER;
+	a.caps = ULMK_CAP_INHERIT;
+	a.resource_mask = 0u;
+	CHECK("mmio_user_inherit_fault", access_faults(&a));
+	CHECK("mmio_unmap", ulmk_mem_unmap(other, g_other->size) == ULMK_OK);
+}
+
+static void delegate_probe(void *arg)
+{
+	ulmk_thread_attr_t a = {
+		.name = "leaf", .entry = idle_victim, .priority = 200u,
+		.stack_size = 1024u, .privilege = ULMK_PRIV_USER,
+		.caps = ULMK_CAP_MAP_SHARED, .resource_mask = UINT64_C(1),
+	};
+	ulmk_tid_t leaf;
+	uint32_t result = 0x4u;
+
+	(void)arg;
+	leaf = ulmk_thread_create(&a);
+	if (leaf != ULMK_TID_INVALID && !tid_is_eperm(leaf) &&
+	    ulmk_thread_kill(leaf) == ULMK_OK) {
+		result |= 0x8u;
+	}
+	a.resource_mask |= UINT64_C(2);
+	if (ulmk_thread_create(&a) == ULMK_TID_INVALID) {
+		result |= 0x10u;
+	}
+	if (ulmk_cap_grant(g_victim, ULMK_CAP_IRQ) == ULMK_EPERM) {
+		result |= 0x20u;
+	}
+	if (ulmk_notif_signal(g_done, result) != ULMK_OK) {
+		sdk_puts("cap_neg: delegate signal failed\n");
+	}
+	ulmk_thread_exit();
+}
+
+static void check_delegation(void)
+{
+	ulmk_thread_attr_t a = {
+		.name = "delegate", .entry = delegate_probe, .priority = 10u,
+		.stack_size = 2048u, .privilege = ULMK_PRIV_DRIVER,
+		.caps = ULMK_CAP_SPAWN | ULMK_CAP_KILL | ULMK_CAP_GRANT_CAP |
+			ULMK_CAP_MAP_SHARED,
+		.resource_mask = UINT64_C(1),
+	};
+	ulmk_tid_t tid;
+	uint32_t bits;
+
+	tid = ulmk_thread_create(&a);
+	CHECK("delegate", tid != ULMK_TID_INVALID && !tid_is_eperm(tid) &&
+	      ulmk_notif_wait_timeout(g_done, 0x3cu, &bits, 100u) == ULMK_OK &&
+	      bits == 0x3cu);
 }
 
 void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
 	uint32_t bits = 0u;
+	const int has_pair = info && (info->resource_mask & 3u) == 3u;
 
+	g_other = ulmk_boot_resource(info, OTHER_ID);
 	board_services_init(info);
 	sdk_puts("cap_neg: begin\n");
 	g_pass = 0;
@@ -145,15 +274,7 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	CHECK("u_mmap", g_user_mmap_eperm);
 	CHECK("u_cap", g_user_cap_eperm);
 
-	sdk_spawn_priv("dprobe", driver_probe, NULL, 10u, 1024u,
-		       ULMK_CAP_MAP_PERIPH | ULMK_CAP_IRQ, ULMK_PRIV_DRIVER);
-	bits = 0u;
-	ulmk_notif_wait(g_done, 0x2u, &bits);
-	CHECK("d_spawn", g_drv_spawn_eperm);
-	CHECK("d_kill", g_drv_kill_eperm);
-	CHECK("d_cap", g_drv_cap_eperm);
-	CHECK("d_irq_ok", g_drv_irq_ok);
-	CHECK("d_mmap_ok", g_drv_mmap_ok);
+	check_mmio();
 
 	CHECK("r_spawn",
 	      sdk_spawn_priv("ok", idle_victim, NULL, 200u, 1024u, 0u,
@@ -163,6 +284,12 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	CHECK("r_priv_esc",
 	      sdk_spawn_priv("k", idle_victim, NULL, 200u, 1024u, 0u,
 			     ULMK_PRIV_KERNEL) == ULMK_TID_INVALID);
+	CHECK("r_grant_mask",
+	      ulmk_cap_grant(g_victim, ULMK_CAP_NONE) == ULMK_EPERM);
+	CHECK("boot_resources", has_pair);
+	if (has_pair) {
+		check_delegation();
+	}
 
 	sdk_puts("cap_neg: pass=");
 	sdk_put_u32((uint32_t)g_pass);

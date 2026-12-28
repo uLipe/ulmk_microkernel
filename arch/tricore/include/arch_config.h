@@ -53,12 +53,33 @@
 #error "board_config.h must define ULMK_BOARD_FLASH_BASE"
 #endif
 
-/* =========================================================================
- * MPU hardware limits (TC2xx data sheet, DCON0/DPRE/DPWE registers)
- * ========================================================================= */
+/*
+ * Optional board ISA revision (1.6.1 = TC2xx, 1.6.2 = TC3xx).  Defaults to
+ * 1.6.1 when the board does not declare ULMK_BOARD_TRICORE_ISA_*.
+ */
+#ifndef ULMK_BOARD_TRICORE_ISA_MAJOR
+#define ULMK_BOARD_TRICORE_ISA_MAJOR	1
+#endif
+#ifndef ULMK_BOARD_TRICORE_ISA_MINOR
+#define ULMK_BOARD_TRICORE_ISA_MINOR	6
+#endif
+#ifndef ULMK_BOARD_TRICORE_ISA_PATCH
+#define ULMK_BOARD_TRICORE_ISA_PATCH	1
+#endif
 
-#define ULMK_ARCH_NUM_DPR		18	/* data protection ranges (silicon) */
-#define ULMK_ARCH_NUM_CPR		10	/* code protection ranges (silicon) */
+#define ULMK_ARCH_TRICORE_ISA_161	\
+	(ULMK_BOARD_TRICORE_ISA_PATCH == 1)
+#define ULMK_ARCH_TRICORE_ISA_162	\
+	(ULMK_BOARD_TRICORE_ISA_PATCH == 2)
+
+/* TC27x-D UM §5.8.3: DPRE/DPWE discard bits above DPR15 on TC2xx. */
+#if ULMK_ARCH_TRICORE_ISA_162
+#define ULMK_ARCH_NUM_DPR		18
+#define ULMK_ARCH_NUM_CPR		10
+#else
+#define ULMK_ARCH_NUM_DPR		16
+#define ULMK_ARCH_NUM_CPR		8
+#endif
 #define ULMK_ARCH_NUM_PRS		 4	/* protection register sets */
 
 /*
@@ -81,14 +102,15 @@
 #endif
 #endif
 
-/*
- * Lazy areas need static slots 0..5 (ULMK_ARCH_MPU_*_DPR) plus at least one
- * window.  A smaller MPU (QEMU exposes 4) falls back to one coarse user
- * window over RAM and the pool: it runs, but threads are not isolated from
- * each other's heap.
- */
-#define ULMK_ARCH_MPU_LAZY		(ULMK_ARCH_MPU_NUM_DPR >= 7)
-#define ULMK_ARCH_MPU_USER_DPR_BASE	6
+#if ULMK_ARCH_MPU_NUM_DPR > ULMK_ARCH_NUM_DPR || ULMK_ARCH_MPU_NUM_DPR < 4 || \
+	ULMK_ARCH_MPU_NUM_CPR > ULMK_ARCH_NUM_CPR || ULMK_ARCH_MPU_NUM_CPR < 2
+#error "MPU range count outside the supported TriCore layout"
+#endif
+
+/* The four-DPR model does not report DEADD. Pin one physical mapping
+ * instead of relying on fault-in. Its stack shares the RAM window. */
+#define ULMK_ARCH_MPU_EAGER_PHYS	(ULMK_ARCH_MPU_NUM_DPR == 4)
+#define ULMK_ARCH_MPU_USER_DPR_BASE	4
 
 #define ULMK_ARCH_MAX_REGIONS	12
 #define ULMK_ARCH_REGION_ALIGN	64
@@ -96,25 +118,6 @@
 /* Lazy windows: DPR bounds are 8-byte granular, any size. */
 #define ULMK_ARCH_MPU_WIN_POW2	0
 #define ULMK_ARCH_MPU_WIN_MIN	8u
-
-/*
- * Optional board ISA revision (1.6.1 = TC2xx, 1.6.2 = TC3xx).  Defaults to
- * 1.6.1 when the board does not declare ULMK_BOARD_TRICORE_ISA_*.
- */
-#ifndef ULMK_BOARD_TRICORE_ISA_MAJOR
-#define ULMK_BOARD_TRICORE_ISA_MAJOR	1
-#endif
-#ifndef ULMK_BOARD_TRICORE_ISA_MINOR
-#define ULMK_BOARD_TRICORE_ISA_MINOR	6
-#endif
-#ifndef ULMK_BOARD_TRICORE_ISA_PATCH
-#define ULMK_BOARD_TRICORE_ISA_PATCH	1
-#endif
-
-#define ULMK_ARCH_TRICORE_ISA_161	\
-	(ULMK_BOARD_TRICORE_ISA_PATCH == 1)
-#define ULMK_ARCH_TRICORE_ISA_162	\
-	(ULMK_BOARD_TRICORE_ISA_PATCH == 2)
 
 /* =========================================================================
  * PSW initial values (reference — ulmk_arch_ctx_init overrides at thread create)
@@ -174,17 +177,9 @@
 #define ULMK_ARCH_SYSCON_PROTEN	(1u << 1)
 
 #define ULMK_ARCH_MPU_KERNEL_DPR	0
-#define ULMK_ARCH_MPU_KRAM_DPR	1
-#define ULMK_ARCH_MPU_URAM_DPR	2
-#define ULMK_ARCH_MPU_FLASH_DPR	3
-#define ULMK_ARCH_MPU_MMIO_DPR	4
-#define ULMK_ARCH_MPU_PIN_DPR	5
-
-/*
- * Segments C/D alias the executing core's own PSPR/DSPR (kernel RAM), so
- * the user read window over global memory must stop short of them.
- */
-#define ULMK_ARCH_LOCAL_ALIAS_BASE	0xC0000000u
+#define ULMK_ARCH_MPU_URAM_DPR	1
+#define ULMK_ARCH_MPU_FLASH_DPR	2
+#define ULMK_ARCH_MPU_PIN_DPR	3
 #define ULMK_ARCH_MPU_CPR_KERNEL	0
 #define ULMK_ARCH_MPU_CPR_USER	1
 #define ULMK_ARCH_PRS_USER	1u

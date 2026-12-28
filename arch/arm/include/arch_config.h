@@ -60,8 +60,7 @@
 
 /*
  * MPU region budget.  Cortex-M implementations provide 8 or 16 regions; QEMU
- * mps2 cores expose 8.  The first slots are static (kernel/user/mmio), the rest
- * dynamic per-thread.
+ * mps2 cores expose 8.  PRIVDEFENA supplies the privileged background map.
  */
 #ifndef ULMK_ARCH_MPU_REGIONS
 #define ULMK_ARCH_MPU_REGIONS	8
@@ -74,13 +73,9 @@
 #define ULMK_ARCH_MPU_WIN_POW2	(!ULMK_ARCH_ARMV8M)
 #define ULMK_ARCH_MPU_WIN_MIN	32u
 
-/* Static MPU region assignment (dynamic per-thread regions follow). */
-#define ULMK_ARCH_MPU_KTEXT	0	/* kernel code (RX, priv only)     */
-#define ULMK_ARCH_MPU_KRAM	1	/* kernel data (RW, priv only)     */
-#define ULMK_ARCH_MPU_UTEXT	2	/* user code (RX)                  */
-#define ULMK_ARCH_MPU_URAM	3	/* user pool (RW)                  */
-#define ULMK_ARCH_MPU_MMIO	4	/* peripherals + flash read        */
-#define ULMK_ARCH_MPU_USER_BASE	5	/* first dynamic per-thread region */
+/* All other slots are available for the pinned stack and lazy windows. */
+#define ULMK_ARCH_MPU_UTEXT	2	/* user code (RX) */
+#define ULMK_ARCH_MPU_URAM	3	/* user .data/.bss (RW, XN) */
 
 /* Kept for API symmetry with the other ports (no hardware PRS on Cortex-M). */
 #define ULMK_ARCH_PRS_KERNEL	0u

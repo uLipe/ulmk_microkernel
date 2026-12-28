@@ -10,8 +10,9 @@ OUTPUT_ARCH(tricore)
 ENTRY(_start)
 
 MEMORY {
-    PFLASH  (rx)  : ORIGIN = 0x80000000, LENGTH = 4M
-    SRAM    (rwx) : ORIGIN = 0x70000000, LENGTH = 240K
+    PFLASH  (rx)  : ORIGIN = 0x80000000, LENGTH = 2M
+    /* The last 64 KiB are USER_HEAP, cleared by the common boot path. */
+    SRAM    (rwx) : ORIGIN = 0x70000000, LENGTH = 176K
 }
 
 _ulmk_kernel_stack_size = 4096;
@@ -49,7 +50,6 @@ SECTIONS {
     .kernel_data : {
         _ulmk_kernel_data_start = .;
         *libtest_kernel.a:(.data .data.* .sdata .sdata.*)
-        *libtest_kernel.a:(*)
         . = ALIGN(4);
         _ulmk_kernel_data_end = .;
     } > SRAM AT > PFLASH
@@ -73,20 +73,19 @@ SECTIONS {
         _ulmk_kernel_stack_top = .;
     } > SRAM
 
-    _ulmk_kernel_ram_end = .;
-
     _small_data_  = ORIGIN(SRAM);
     _small_data2_ = ORIGIN(SRAM);
     _small_data3_ = ORIGIN(SRAM);
     _small_data4_ = ORIGIN(SRAM);
-
-    _ulmk_user_ram_start = .;
 
     .isr_stack (NOLOAD) : ALIGN(8) {
         _ulmk_isr_stack_bottom = .;
         . += _ulmk_isr_stack_size;
         _ulmk_isr_stack_top = .;
     } > SRAM
+
+    _ulmk_kernel_ram_end = .;
+    _ulmk_user_ram_start = .;
 
     __ulmk_user_data_load = LOADADDR(.user_data);
     .user_data : {
@@ -97,7 +96,7 @@ SECTIONS {
     } > SRAM AT > PFLASH
 
     .user_bss (NOLOAD) : {
-        *libtest_kernel.a:(.user_bss .user_bss.*)
+        *(.user_bss .user_bss.*)
         *(.bss .bss.* .sbss .sbss.*)
         *(COMMON)
         . = ALIGN(4);
@@ -114,3 +113,6 @@ SECTIONS {
     PROVIDE(__HEAP     = _ulmk_user_pool_start);
     PROVIDE(__HEAP_END = _ulmk_user_pool_end);
 }
+
+PROVIDE(_ulmk_mem_flash_base = ORIGIN(PFLASH));
+PROVIDE(_ulmk_mem_flash_end = ORIGIN(PFLASH) + LENGTH(PFLASH));

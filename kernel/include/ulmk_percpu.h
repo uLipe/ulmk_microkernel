@@ -27,7 +27,6 @@
 
 struct ulmk_thread;
 struct ulmk_area;
-struct ulmk_xcall;
 
 struct ulmk_percpu {
 	struct ulmk_thread *current;
@@ -45,29 +44,27 @@ struct ulmk_percpu {
 	struct ulmk_thread *irq_attach_owner;
 	uint8_t             irq_attach_srpn;
 	/*
-	 * Backed areas dropped under the area lock.  Their blocks are freed
-	 * only once no CPU can still reach them through a live window.
+	 * Retain exclusive range claims until remote windows are flushed.
 	 */
 	struct ulmk_area   *area_retired;
 #if ULMK_CONFIG_ENABLE_SMP
-	/* Bitmask of remote CPUs that need a resched IPI (see sched). */
-	uint32_t            ipi_pending;
 	/* Remote CPUs whose running thread lost an area (see mem.c). */
 	uint32_t            mpu_shootdown;
-	/* Pending cross-CPU request; see kernel/sched/xcall.c. */
-	ulmk_spinlock_t     xcall_lock;
-	struct ulmk_xcall  *xcall;
+	/* Borrowed context for a transaction on the IPC owner's CPU. */
+	struct ulmk_thread *ipc_caller;
 #endif
 };
 
 extern struct ulmk_percpu g_ulmk_percpu[ULMK_NR_CPUS];
 
-static inline struct ulmk_percpu *ulmk_percpu(void)
+static inline __attribute__((always_inline))
+struct ulmk_percpu *ulmk_percpu(void)
 {
 	uint32_t id = ulmk_arch_cpu_id();
 
-	if (id >= (uint32_t)ULMK_NR_CPUS)
+	if (id >= (uint32_t)ULMK_NR_CPUS) {
 		id = 0u;
+	}
 	return &g_ulmk_percpu[id];
 }
 

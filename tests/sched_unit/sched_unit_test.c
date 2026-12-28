@@ -124,6 +124,41 @@ static void test_priority_order(void)
 	CHECK(ulmk_sched_peek_next() == &hi, "prio=1 picked over prio=5 and prio=10");
 }
 
+static void test_bitmap_levels(void)
+{
+	static ulmk_thread_t threads[256];
+	ulmk_thread_t peer;
+	uint32_t i;
+
+	sched_reset();
+	for (i = 256u; i > 0u; i--) {
+		make_thread(&threads[i - 1u], (uint8_t)(i - 1u));
+		ulmk_sched_enqueue(&threads[i - 1u]);
+	}
+	/* The last priority in group 0 still has a FIFO peer after dequeue. */
+	make_thread(&peer, 31u);
+	ulmk_sched_enqueue(&peer);
+	for (i = 0u; i < 256u; i++) {
+		if (ulmk_sched_peek_next() != &threads[i]) {
+			break;
+		}
+		if (i & 1u) {
+			ulmk_sched_dequeue(&threads[i]);
+		} else if (ulmk_bitmap_rt_class.pick_next() != &threads[i]) {
+			break;
+		}
+		if (i == 31u) {
+			CHECK(ulmk_bitmap_rt_class.pick_next() == &peer,
+			      "retain group until the last FIFO peer is removed");
+		}
+	}
+	CHECK(i == 256u, "all priorities across eight bitmap groups, including idle");
+	CHECK(!ulmk_sched_peek_next(), "last group removed");
+	ulmk_sched_enqueue(&threads[128]);
+	CHECK(ulmk_bitmap_rt_class.pick_next() == &threads[128],
+	      "repopulate an empty group");
+}
+
 static void test_fifo_within_priority(void)
 {
 	ulmk_thread_t a, b, c;
@@ -325,6 +360,7 @@ int main(void)
 	test_empty_queue();
 	test_single_enqueue();
 	test_priority_order();
+	test_bitmap_levels();
 	test_fifo_within_priority();
 	test_dequeue();
 	test_dequeue_not_enqueued();

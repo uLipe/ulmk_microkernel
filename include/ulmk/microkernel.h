@@ -9,7 +9,7 @@
  *
  * Usage: @code #include <ulmk/microkernel.h> @endcode
  *
- * All public API functions are static inline syscall wrappers: they issue the
+ * Most public API functions are static inline syscall wrappers: they issue the
  * architecture's SYSCALL/trap instruction and the kernel router
  * (kernel/syscall/syscall_router.c) dispatches to the handler.
  *
@@ -85,12 +85,14 @@ typedef struct {
 	size_t		 stack_size;
 	ulmk_privilege_t	 privilege;
 	/*
-	 * ULMK_CAP_INHERIT (0): the thread gets every capability and every
-	 * memory area of its creator.  Anything else: only the listed
-	 * capabilities the creator holds, and no areas (grant them later).
+	 * Zero caps and zero resource_mask inherit the creator's capabilities
+	 * and areas, except MMIO mappings when the child is USER. An explicit
+	 * selection inherits no areas. IDs must be a subset of the creator's;
+	 * ULMK_CAP_NONE requires a zero mask.
 	 */
 	uint32_t	 caps;
 	uint8_t		 cpu;		/* permanent affinity; 0 = CPU0 */
+	uint64_t	 resource_mask;	/* bit n selects board resource ID n */
 } ulmk_thread_attr_t;
 
 /* =========================================================================
@@ -98,6 +100,19 @@ typedef struct {
  * ========================================================================= */
 
 #define ULMK_BOOT_MAX_MEM_REGIONS	4
+
+/* Stable IDs are assigned by the board, not by device-tree traversal order. */
+#define ULMK_RESOURCE_LIMIT	64u
+#define ULMK_RESOURCE_RAM	1u
+#define ULMK_RESOURCE_TCM	2u
+#define ULMK_RESOURCE_SDRAM	3u
+#define ULMK_RESOURCE_MMIO	4u
+
+typedef struct {
+	uintptr_t base;
+	size_t size;
+	uint32_t kind;
+} ulmk_boot_resource_t;
 
 typedef struct {
 	struct {
@@ -107,7 +122,20 @@ typedef struct {
 	uint32_t  mem_count;
 	uintptr_t csa_pool_base;
 	size_t    csa_pool_size;
+	const ulmk_boot_resource_t *resources;
+	uint64_t resource_mask;
 } ulmk_boot_info_t;
+
+/* A descriptor identifies a resource; it is not a capability or a mapping. */
+static inline const ulmk_boot_resource_t *
+ulmk_boot_resource(const ulmk_boot_info_t *info, uint32_t id)
+{
+	if (!info || !info->resources || id >= ULMK_RESOURCE_LIMIT ||
+	    !(info->resource_mask & (UINT64_C(1) << id))) {
+		return NULL;
+	}
+	return &info->resources[id];
+}
 
 /* =========================================================================
  * Memory domain descriptor — placed in .domain_table by ULMK_DEFINE_DOMAIN
@@ -129,8 +157,9 @@ typedef struct {
  * Capability flags — bitmask stored in ulmk_thread_t.cap_flags
  *
  * Checked by the syscall router before privileged operations.
- * Root thread starts with ULMK_CAP_ALL.  A thread never holds a capability
- * its creator did not hold (see ulmk_thread_attr_t.caps).
+ * Root governs delegation of the chip resources available at boot.
+ * Creation derives from the immediate parent; subsequent grants are
+ * limited to the granting thread's capabilities.
  * ========================================================================= */
 
 #define ULMK_CAP_SPAWN		(1u << 0)  /* may create threads */
@@ -139,8 +168,10 @@ typedef struct {
 #define ULMK_CAP_MAP_PERIPH	(1u << 3)  /* may map peripheral MMIO regions */
 #define ULMK_CAP_GRANT_CAP	(1u << 4)  /* may grant capabilities to others */
 #define ULMK_CAP_MAP_SHARED	(1u << 5)  /* may map shared phys windows (SDRAM/FB) */
-#define ULMK_CAP_HEAP		(1u << 6)  /* may allocate from the kernel heap */
-#define ULMK_CAP_ALL		0xFFu	   /* all capabilities; root thread initial */
+#define ULMK_CAP_HEAP		(1u << 6)  /* may claim delegated USER_HEAP ranges */
+#define ULMK_CAP_ALL		(ULMK_CAP_SPAWN | ULMK_CAP_KILL | ULMK_CAP_IRQ | \
+				 ULMK_CAP_MAP_PERIPH | ULMK_CAP_GRANT_CAP | \
+				 ULMK_CAP_MAP_SHARED | ULMK_CAP_HEAP)
 
 #define ULMK_CAP_INHERIT	0u	   /* attr.caps: everything the creator has */
 #define ULMK_CAP_NONE		(1u << 31) /* attr.caps: explicitly nothing */
@@ -152,6 +183,7 @@ typedef struct {
 #define ULMK_MMAP_ANON		(1u << 0)
 #define ULMK_MMAP_PERIPH	(1u << 1)
 #define ULMK_MMAP_SHARED	(1u << 2)  /* fixed phys window, Normal NC */
+#define ULMK_MMAP_RESOURCE	(1u << 3)  /* hint = resource ID, size = 0 */
 
 /* =========================================================================
  * IRQ handler type — userspace attach callback (ISR fast-path)
@@ -292,10 +324,11 @@ static inline void ulmk_tick_start(void)
 /**
  * @brief Create a runnable thread.
  * @param attr Thread attributes: entry, arg, stack_size, priority, privilege,
- *             capabilities (see @c ulmk_thread_attr_t.caps) and affinity.
- * @return New TID, or @c ULMK_TID_INVALID on failure.
- * @pre Caller holds @c ULMK_CAP_SPAWN; @p attr->privilege does not exceed
- *      the caller's.
+ *             capabilities, resource_mask and affinity.
+ * @return New TID, @c ULMK_TID_INVALID for invalid attributes or allocation
+ *         failure, or @c ULMK_EPERM cast to a TID if the caller lacks
+ *         @c ULMK_PRIV_DRIVER or @c ULMK_CAP_SPAWN.
+ * @pre The requested privilege and resource IDs cannot exceed the caller's.
  */
 static inline ulmk_tid_t ulmk_thread_create(const ulmk_thread_attr_t *attr)
 {
@@ -623,27 +656,36 @@ static inline int ulmk_notif_destroy(ulmk_notif_t notif)
 /* =========================================================================
  * Memory API — docs/api_spec.md §9
  *
- * A mapping adds an area to the calling thread; nothing is programmed into
- * the MPU/PMP until the thread first touches it.  Areas are private unless
- * granted (ulmk_mem_grant) or inherited at thread creation.
+ * A mapping adds an area to the calling thread. Most ports load windows on
+ * first access; ports without a usable fault address pin physical mappings.
+ * Areas are private unless granted or inherited at thread creation.
  * ========================================================================= */
+
+/* SDK userspace allocator. The kernel accepts only explicit range claims. */
+void *ulmk_heap_map(size_t size, uint32_t perms);
 
 /**
  * @brief Map a memory region.
  * @param hint  Physical base for @c ULMK_MMAP_PERIPH / @c ULMK_MMAP_SHARED;
  *              ignored for @c ULMK_MMAP_ANON.
  * @param size  Region size in bytes.
- * @param perms Permission mask of @c ULMK_PERM_* flags.
- * @param flags @c ULMK_MMAP_ANON (kernel heap, requires @c ULMK_CAP_HEAP),
+ * @param perms Read, or read and write. Dynamic areas are never executable.
+ * @param flags @c ULMK_MMAP_ANON (USER_HEAP ID plus @c ULMK_CAP_HEAP),
  *              @c ULMK_MMAP_PERIPH (MMIO, requires @c ULMK_CAP_MAP_PERIPH),
  *              or @c ULMK_MMAP_SHARED (fixed physical window / SDRAM / FB;
  *              requires @c ULMK_CAP_MAP_SHARED).
+ * @note A physical range must fit in one delegated resource of the requested
+ *       kind. MMIO also requires driver privilege.
  * @return Base address of the mapping, or NULL on failure.
  */
 static inline void *ulmk_mem_map(void *hint, size_t size,
 			       uint32_t perms, uint32_t flags)
 {
 	uint32_t r;
+
+	if (flags == ULMK_MMAP_ANON) {
+		return ulmk_heap_map(size, perms);
+	}
 	ULMK_SYSCALL_4(ULMK_SYS_MMAP, hint, size, perms, flags, r);
 	/*
 	 * Kernel errors are small negative ints (ULMK_E*).  Do not treat any
@@ -652,6 +694,18 @@ static inline void *ulmk_mem_map(void *hint, size_t size,
 	if ((int32_t)r < 0 && (int32_t)r >= -16)
 		return NULL;
 	return (void *)(uintptr_t)r;
+}
+
+/**
+ * @brief Map one complete delegated board resource by its stable DTS ID.
+ * @param id Board resource ID, not an address or mask.
+ * @param perms Read, or read and write.
+ * @return Physical base or NULL. The kernel selects the required operation
+ *         flag from the resource kind; MMIO requires driver privilege.
+ */
+static inline void *ulmk_mem_map_resource(uint32_t id, uint32_t perms)
+{
+	return ulmk_mem_map((void *)(uintptr_t)id, 0u, perms, ULMK_MMAP_RESOURCE);
 }
 
 /**
@@ -668,9 +722,9 @@ static inline int ulmk_mem_unmap(void *addr, size_t size)
 }
 
 /**
- * @brief Allocate private read/write memory from the kernel heap.
+ * @brief Allocate private read/write memory from the userspace heap bank.
  * @return Block aligned to the MPU granule, or NULL.
- * @pre Caller holds @c ULMK_CAP_HEAP.
+ * @pre Caller holds @c ULMK_CAP_HEAP and the USER_HEAP resource ID.
  */
 static inline void *ulmk_malloc(size_t size)
 {
@@ -691,7 +745,9 @@ static inline int ulmk_free(void *ptr)
  * @param addr   Base address of the region.
  * @param size   Region size in bytes.
  * @param target Thread to grant access to.
- * @param perms  Permission mask of @c ULMK_PERM_* flags.
+ * @param perms  Read, or read and write, limited to the source permissions.
+ * @note A physical grant requires the target to hold the resource ID and
+ *       mapping capability. MMIO also requires driver privilege.
  * @return @c ULMK_OK or an error code.
  */
 static inline int ulmk_mem_grant(void *addr, size_t size,
@@ -904,7 +960,7 @@ static inline int ulmk_irq_detach(uint8_t srpn)
  * ========================================================================= */
 
 /**
- * @brief Grant capabilities to another thread.
+ * @brief Grant operation flags without changing privilege or resource IDs.
  * @param target Thread to receive the capabilities.
  * @param caps   Mask of @c ULMK_CAP_* flags to grant.
  * @return @c ULMK_OK or an error code.

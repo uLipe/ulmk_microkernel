@@ -18,13 +18,23 @@
 
 typedef uint32_t (*ulmk_xcall_fn_t)(void *arg);
 
+struct ulmk_completion;
+struct ulmk_request {
+	ulmk_xcall_fn_t fn;
+	void *arg;
+	struct ulmk_completion *reply;
+};
+
+/* The submitter retains storage until the callback consumes the request. */
+void ulmk_xcall_post(uint32_t cpu, struct ulmk_request *request);
+
 /*
  * Run @fn(@arg) on @cpu and return its result.  Synchronous: the caller spins
  * until the target has run it.  Must be called with no kernel lock held.
  */
 uint32_t ulmk_xcall(uint32_t cpu, ulmk_xcall_fn_t fn, void *arg);
 
-/* Run the request posted to this CPU, if any.  Called from IPI entry. */
+/* Bounded drain from IPI entry or while waiting for a reply. */
 void ulmk_xcall_service(void);
 
 #endif /* ULMK_CONFIG_ENABLE_SMP */

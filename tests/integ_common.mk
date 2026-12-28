@@ -6,6 +6,11 @@ GEN_INC ?= /tmp/gen
 INTEG_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(INTEG_DIR)arch/$(ARCH).mk
+ifneq ($(wildcard $(BOARD)/dts/board.dts),)
+INTEG_CONFIG += --set ULMK_CONFIG_BOARD_RESOURCES=1
+INTEG_KERNEL_EXTRA_SRCS += $(GEN_INC)/resources.c
+$(GEN_INC)/resources.c: | gen_config
+endif
 include $(INTEG_DIR)integ_kernel.mk
 
 ifneq ($(ARCH_TEST_IO),)
@@ -64,9 +69,15 @@ TIMEOUT_CMD  := timeout --kill-after=5 $(QEMU_TIMEOUT)
 
 .PHONY: all run clean gen_config
 
+# Whitebox images have no CMake project version or board identity.
 gen_config:
+	@if [ -f "$(BOARD)/dts/board.dts" ]; then \
+		python3 -B $(ROOT)/tools/gen_resources.py $(BOARD)/dts/board.dts $(GEN_INC); \
+	fi
 	@python3 $(ROOT)/tools/gen_config.py \
 		--out-dir $(GEN_INC) \
+		--set ULMK_CONFIG_BOOT_BANNER=0 \
+		$(INTEG_CONFIG) \
 		--board-config $(BOARD)/board_config.h
 
 all: gen_config $(TARGET)

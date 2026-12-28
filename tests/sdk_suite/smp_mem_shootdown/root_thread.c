@@ -127,6 +127,19 @@ static void test_kill(void)
 			ulmk_sleep_ms(1u);
 		if (g_spins == start)
 			fail("spinner never ran");
+		if (round == 0u) {
+			if (ulmk_thread_suspend(tid) != ULMK_OK ||
+			    ulmk_thread_priority_set(tid, 17u) != ULMK_OK ||
+			    ulmk_thread_priority_get(tid) != 17 ||
+			    !stopped(&g_spins)) {
+				fail("suspend or reprioritize");
+			}
+			start = g_spins;
+			if (ulmk_thread_resume(tid) != ULMK_OK ||
+			    ulmk_sleep_ms(20u) != ULMK_OK || g_spins == start) {
+				fail("lost remote resume");
+			}
+		}
 		if (ulmk_thread_kill(tid) != ULMK_OK)
 			fail("kill");
 		if (!stopped(&g_spins))

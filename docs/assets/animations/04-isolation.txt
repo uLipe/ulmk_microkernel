@@ -1,0 +1,10 @@
+mem_isolation: start
+mem_isolation: supervisor
+mem_isolation: scenario 1 (anon mmap) PASS
+mem_isolation: scenario 2 (grant read) PASS
+mem_isolation: scenario 5 (kernel data fault) PASS
+mem_isolation: scenario 4 (kernel exec fault) PASS
+mem_isolation: scenario 3 (unmap revoke) PASS
+mem_isolation: scenario 6 (no inherited area) PASS
+mem_isolation: scenario 7 (TCB read) PASS
+mem_isolation: PASS

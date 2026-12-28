@@ -73,6 +73,7 @@ def main():
                     metavar="NAME")
     ap.add_argument("--domain",     action="append", default=[],
                     metavar="NAME:REGION")
+    ap.add_argument("--resources", help="DTS-derived physical bank symbols")
     ap.add_argument("--page-align", type=lambda v: int(v, 0), default=0,
                     metavar="BYTES",
                     help="page size of an MMU backend: user text/RAM bounds "
@@ -85,6 +86,8 @@ def main():
     out.append(read_fragment(os.path.join(args.arch_dir, "prologue.ld.in")))
 
     # 2. Chip MEMORY block
+    if args.resources:
+        out.append(read_fragment(args.resources))
     chip_memory = read_fragment(os.path.join(args.chip_dir, "memory.ld"))
     out.append(chip_memory)
 

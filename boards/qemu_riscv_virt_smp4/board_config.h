@@ -9,6 +9,8 @@
 #ifndef ULMK_BOARD_CONFIG_H
 #define ULMK_BOARD_CONFIG_H
 
+#include <ulmk/resources.h>
+
 /*
  * Sibling of qemu_riscv_virt for 4-hart SMP scale tests (CI + sdk_suite/smp4_*).
  * QEMU: -smp 4.  UP builds still compile with this constant but only hart 0
@@ -18,7 +20,7 @@
 #define ULMK_ARCH_NUM_CPU		4
 #endif
 
-/* CLINT for MSIP soft-IRQ / IPI; board timer stays on Goldfish RTC via PLIC. */
+/* CLINT for MSIP soft-IRQ / IPI and kernel tick. */
 #ifndef ULMK_ARCH_HAVE_CLINT
 #define ULMK_ARCH_HAVE_CLINT		1
 #endif
@@ -31,14 +33,14 @@
 #define ULMK_ARCH_HAVE_PLIC		1
 #endif
 
-#define ULMK_BOARD_PLIC_BASE		0x0C000000u
+#define ULMK_BOARD_PLIC_BASE		ULMK_DT_PLIC_BASE
 
 #ifndef ULMK_BOARD_CLINT_BASE
-#define ULMK_BOARD_CLINT_BASE		0x02000000u
+#define ULMK_BOARD_CLINT_BASE		ULMK_DT_CLINT_BASE
 #endif
 
-#define ULMK_BOARD_TIMER_RTC_BASE	0x00101000u
-#define ULMK_BOARD_TIMER_RTC_MAP_SIZE	0x1000u
+#define ULMK_BOARD_TIMER_RTC_BASE	ULMK_DT_RTC_BASE
+#define ULMK_BOARD_TIMER_RTC_MAP_SIZE	ULMK_DT_RTC_SIZE
 #define ULMK_BOARD_TIMER_PLIC_IRQ	11u
 #define ULMK_BOARD_TIMER_HW_CLOCK_HZ	1000000000u
 #define ULMK_BOARD_TICK_CLOCK_HZ	10000000u
@@ -61,14 +63,13 @@
 /* See qemu_riscv_virt: NAPOT rounds user RAM out over kernel RAM. */
 #define ULMK_ARCH_PMP_URAM		4
 #define ULMK_ARCH_PMP_URAM_TOR		1
-#define ULMK_ARCH_PMP_MMIO		5
 
 #ifndef ULMK_ARCH_IDLE_IS_WFI
 #define ULMK_ARCH_IDLE_IS_WFI		0
 #endif
 
-/* Generic MMIO window for ULMK_MMAP_PERIPH tests (UART0). */
-#define ULMK_BOARD_PERIPH_BASE		0x10000000u
-#define ULMK_BOARD_PERIPH_SIZE		0x1000u
+/* Generic readable MMIO resource for ULMK_MMAP_PERIPH tests. */
+#define ULMK_BOARD_PERIPH_BASE		ULMK_DT_RTC_BASE
+#define ULMK_BOARD_PERIPH_SIZE		ULMK_DT_RTC_SIZE
 
 #endif /* ULMK_BOARD_CONFIG_H */

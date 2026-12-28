@@ -131,7 +131,7 @@ void ulmk_arch_send_ipi(uint32_t cpu_id)
 	if (cpu_id == ulmk_arch_cpu_id())
 		return;
 	g_ulmk_ipi_sent++;
-	__asm__ volatile("fence rw, rw" ::: "memory");
+	__asm__ volatile("fence rw, ow" ::: "memory");
 #if ULMK_ARCH_HAVE_BOARD_IPI
 	ulmk_board_ipi_send(cpu_id);
 #elif ULMK_ARCH_HAVE_CLINT
@@ -159,6 +159,7 @@ void ulmk_arch_ipi_clear_self(void)
 #elif ULMK_ARCH_HAVE_CLINT
 		*clint_msip(cpu) = 0u;
 #endif
+		__asm__ volatile("fence ow, rw" ::: "memory");
 		g_ulmk_ipi_taken++;
 	}
 #endif
@@ -171,6 +172,7 @@ void ulmk_arch_ipi_pulse_self(void)
 
 	if (cpu >= (uint32_t)SMP_MAX_HARTS)
 		return;
+	__asm__ volatile("fence rw, ow" ::: "memory");
 #if ULMK_ARCH_HAVE_BOARD_IPI
 	ulmk_board_ipi_send(cpu);
 #elif ULMK_ARCH_HAVE_CLINT

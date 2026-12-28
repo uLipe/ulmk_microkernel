@@ -8,9 +8,7 @@
 #include <ulmk/microkernel.h>
 #include "board_timer.h"
 
-#define CLINT_MTIME_OFF		0xBFF8u
-#define CLINT_MTIME_PAGE	(ULMK_BOARD_CLINT_BASE + (CLINT_MTIME_OFF & ~0xFFFu))
-#define CLINT_MTIME_MAP_SIZE	0x1000u
+#define MTIME_LO_OFFSET		0xff8u
 
 static volatile uint32_t *g_mtime __attribute__((section(".user_bss")));
 
@@ -45,11 +43,11 @@ ulmk_tid_t board_timer_start(const ulmk_boot_info_t *info)
 	uint8_t *page;
 
 	(void)info;
-	page = (uint8_t *)ulmk_mem_map((void *)(uintptr_t)CLINT_MTIME_PAGE,
-				       CLINT_MTIME_MAP_SIZE, ULMK_PERM_READ,
-				       ULMK_MMAP_PERIPH);
-	if (page)
-		g_mtime = (volatile uint32_t *)(page + (CLINT_MTIME_OFF & 0xFFFu));
+	page = ulmk_mem_map_resource(ULMK_RESOURCE_ID_MTIME_PAGE, ULMK_PERM_READ);
 	ulmk_tick_start();
-	return (ulmk_tid_t)1u;
+	if ((uintptr_t)page != ULMK_DT_MTIME_PAGE_BASE) {
+		return ULMK_TID_INVALID;
+	}
+	g_mtime = (volatile uint32_t *)(page + MTIME_LO_OFFSET);
+	return ulmk_thread_self();
 }

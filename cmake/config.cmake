@@ -7,6 +7,7 @@
 set(ULMK_CONFIG_MAX_IRQ_BINDINGS 16 CACHE STRING "Max IRQ-to-notification bindings")
 set(ULMK_CONFIG_ROOT_STACK_SIZE 4096 CACHE STRING "Root thread stack size in bytes")
 set(ULMK_CONFIG_DEBUG_PRINTK     1  CACHE STRING "Enable kernel printk (0 = production no-op)")
+set(ULMK_CONFIG_BOOT_BANNER      2  CACHE STRING "Boot banner: 0 off, 1 compact, 2 full")
 set(ULMK_CONFIG_SYSCALL_WCET     0  CACHE STRING
 	"Syscall cycle-counter slot (0=off, 1=WCET HIL / silicon_wcet)")
 set(ULMK_CONFIG_ENABLE_SMP       0  CACHE STRING

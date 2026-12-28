@@ -3,7 +3,8 @@
 # Board descriptor for QEMU rv32 virt — 4-hart SMP scale CI.
 # boards/qemu_riscv_virt_smp4/board.cmake
 #
-# SoC addresses: boards/qemu_riscv_virt_smp4/board_config.h
+# The 4-hart variant includes the same address map as the UP/2-hart board.
+set(ULMK_DTS_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../qemu_riscv_virt/dts/board.dts")
 
 set(UL_BOARD_ARCH "riscv")
 set(ULMK_BOARD_CPU  "rv32imac")

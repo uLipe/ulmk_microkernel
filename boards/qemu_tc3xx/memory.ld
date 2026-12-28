@@ -2,12 +2,7 @@
  * Layer 3 — chip-specific input for QEMU KIT_AURIX_TC397B_TRB.
  * See docs/linker_spec.md §9 for the full contract.
  */
-MEMORY {
-	KERNEL_FLASH  (rx)  : ORIGIN = 0x80000000, LENGTH = 2M
-	KERNEL_RAM    (rwx) : ORIGIN = 0x70000000, LENGTH = 240K
-	SHARED_RAM    (rwx) : ORIGIN = 0x90040000, LENGTH = 256K
-	PERIPH        (rw)  : ORIGIN = 0xF0000000, LENGTH = 256M
-}
+/* MEMORY is generated from dts/board.dts. */
 
 ULMK_CSA_POOL_SIZE     = 0x4000;
 ULMK_KERNEL_STACK_SIZE = 0x1000;

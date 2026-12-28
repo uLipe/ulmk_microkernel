@@ -81,14 +81,12 @@
 #ifndef ULMK_ARCH_PMP_KRAM
 #define ULMK_ARCH_PMP_KRAM	1
 #endif
+/* User text uses TOR; the preceding slot holds the lower bound. */
 #ifndef ULMK_ARCH_PMP_UTEXT
 #define ULMK_ARCH_PMP_UTEXT	2
 #endif
 #ifndef ULMK_ARCH_PMP_URAM
-#define ULMK_ARCH_PMP_URAM	3
-#endif
-#ifndef ULMK_ARCH_PMP_MMIO
-#define ULMK_ARCH_PMP_MMIO	4
+#define ULMK_ARCH_PMP_URAM	4
 #endif
 #ifndef ULMK_ARCH_PMP_USER_BASE
 #define ULMK_ARCH_PMP_USER_BASE	5
@@ -127,15 +125,11 @@
 #endif
 
 /*
- * Describe the user RAM window with TOR instead of NAPOT.  NAPOT can only
- * name a naturally aligned power of two, so on a layout where user RAM
- * neither starts nor ends on such a boundary the window is rounded outwards
- * and swallows whatever sits below it — kernel RAM, typically, which hands
- * U-mode exactly the access the region was meant to withhold.  Costs the
- * slot below ULMK_ARCH_PMP_URAM, which then holds the lower bound.
+ * TOR costs the slot below ULMK_ARCH_PMP_URAM. Only opt out if the entire
+ * user RAM range is a naturally aligned power of two.
  */
 #ifndef ULMK_ARCH_PMP_URAM_TOR
-#define ULMK_ARCH_PMP_URAM_TOR	0
+#define ULMK_ARCH_PMP_URAM_TOR	1
 #endif
 
 #define ULMK_ARCH_PRS_KERNEL	0u

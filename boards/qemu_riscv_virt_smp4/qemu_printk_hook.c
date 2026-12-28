@@ -2,9 +2,10 @@
 /* Kernel-side early console — boards/qemu_riscv_virt/qemu_printk_hook.c */
 
 #include <stdint.h>
+#include <ulmk/resources.h>
 #include <kernel/include/ulmk_printk.h>
 
-#define UART_BASE		0x10000000u
+#define UART_BASE		ULMK_DT_CONSOLE_BASE
 #define UART_LSR		5u
 #define UART_LSR_TX_IDLE	(1u << 5)
 

@@ -1,0 +1,100 @@
+<mxfile host="drawio">
+  <diagram name="Revocation across CPUs" id="09-smp">
+    <mxGraphModel grid="1" gridSize="10" page="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="2" value="" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=16;fontStyle=0;whiteSpace=wrap;html=0;fillColor=#FFFFFF;strokeColor=#AAAAAA;rounded=1;arcSize=3;">
+          <mxGeometry x="0" y="0" width="1000" height="520" as="geometry" />
+        </mxCell>
+        <mxCell id="3" value="Revocation across CPUs" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=22;fontStyle=1;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;fontColor=#222222;align=left;spacingLeft=2;">
+          <mxGeometry x="20" y="10" width="957" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="4" value="CPU 0" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=16;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;arcSize=16;fillColor=#414141;strokeColor=#303030;fontColor=#FFFFFF;">
+          <mxGeometry x="55.0" y="62" width="190" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="5" parent="1" edge="1" value="" style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;dashed=1;endArrow=none;strokeWidth=1;strokeColor=#999999;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="150.0" y="104" as="sourcePoint" />
+            <mxPoint x="150.0" y="462" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="6" value="Kernel" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=16;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;arcSize=16;fillColor=#414141;strokeColor=#303030;fontColor=#FFFFFF;">
+          <mxGeometry x="425.0" y="62" width="190" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="7" parent="1" edge="1" value="" style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;dashed=1;endArrow=none;strokeWidth=1;strokeColor=#999999;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520.0" y="104" as="sourcePoint" />
+            <mxPoint x="520.0" y="462" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="8" value="CPU 1" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=16;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;arcSize=16;fillColor=#414141;strokeColor=#303030;fontColor=#FFFFFF;">
+          <mxGeometry x="795.0" y="62" width="190" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="9" parent="1" edge="1" value="" style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;dashed=1;endArrow=none;strokeWidth=1;strokeColor=#999999;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="890.0" y="104" as="sourcePoint" />
+            <mxPoint x="890.0" y="462" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="10" value="01" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="129" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="11" parent="1" edge="1" value="  Grant read access  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="150.0" y="143" as="sourcePoint" />
+            <mxPoint x="520.0" y="143" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="12" value="02" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="185" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="13" parent="1" edge="1" value="  Read value 1  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520.0" y="199" as="sourcePoint" />
+            <mxPoint x="890.0" y="199" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="14" value="03" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="241" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="15" parent="1" edge="1" value="  Revoke  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="150.0" y="255" as="sourcePoint" />
+            <mxPoint x="520.0" y="255" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="16" value="04" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="297" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="17" parent="1" edge="1" value="  Update remote protection  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520.0" y="311" as="sourcePoint" />
+            <mxPoint x="890.0" y="311" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="18" value="05" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="353" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="19" parent="1" edge="1" value="  Confirm update  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;dashed=1;dashPattern=6 4;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="890.0" y="367" as="sourcePoint" />
+            <mxPoint x="520.0" y="367" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="20" value="06" parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=14;fontStyle=1;whiteSpace=wrap;html=0;rounded=1;fillColor=#E9E9E9;strokeColor=none;fontColor=#262626;">
+          <mxGeometry x="15" y="409" width="34" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="21" parent="1" edge="1" value="  Return from revoke  " style="edgeStyle=none;html=0;strokeWidth=1.8;fontFamily=Helvetica;fontSize=16;labelBackgroundColor=#FFFFFF;fontColor=#222222;endArrow=block;endFill=1;strokeColor=#333333;dashed=1;dashPattern=6 4;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520.0" y="423" as="sourcePoint" />
+            <mxPoint x="150.0" y="423" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="22" value="The owner writes 2 only after revocation. The old reader must not see it." parent="1" vertex="1" style="fontFamily=Helvetica;fontSize=16;fontStyle=0;whiteSpace=wrap;html=0;rounded=1;arcSize=14;fillColor=#F0F0F0;strokeColor=none;fontColor=#242424;">
+          <mxGeometry x="20" y="466" width="960" height="40" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

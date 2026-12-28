@@ -48,13 +48,11 @@ static void board_server(void *arg)
 
 	(void)arg;
 
-	g_uart = (volatile uint32_t *)ulmk_mem_map(
-		(void *)(uintptr_t)BOARD_CONSOLE_UART_BASE,
-		BOARD_CONSOLE_UART_MAP_SIZE,
-		ULMK_PERM_READ | ULMK_PERM_WRITE,
-		ULMK_MMAP_PERIPH);
-	if (!g_uart)
+	g_uart = ulmk_mem_map_resource(ULMK_RESOURCE_ID_CONSOLE,
+				       ULMK_PERM_READ | ULMK_PERM_WRITE);
+	if ((uintptr_t)g_uart != BOARD_CONSOLE_UART_BASE) {
 		ulmk_thread_exit();
+	}
 
 	g_uart[UART_BAUDDIV] = UART_BAUDDIV_115200;
 	g_uart[UART_CTRL] = UART_CTRL_TXEN;
@@ -94,17 +92,22 @@ void board_services_init(const ulmk_boot_info_t *info)
 	(void)info;
 
 	g_ep = ulmk_ep_create();
+	if (g_ep == ULMK_EP_INVALID) {
+		return;
+	}
 
 	attr.name       = "bsvc";
 	attr.entry      = board_server;
 	attr.priority   = 1u;
 	attr.stack_size = 4096u;
 	attr.privilege  = ULMK_PRIV_DRIVER;
+	attr.caps = ULMK_CAP_MAP_PERIPH;
+	attr.resource_mask = UINT64_C(1) << ULMK_RESOURCE_ID_CONSOLE;
 
 	tid = ulmk_thread_create(&attr);
-	if (tid == ULMK_TID_INVALID)
+	if (tid == ULMK_TID_INVALID) {
 		return;
+	}
 
-	ulmk_cap_grant(tid, ULMK_CAP_MAP_PERIPH);
 	(void)board_timer_start(info);
 }

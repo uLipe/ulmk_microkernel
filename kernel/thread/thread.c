@@ -13,6 +13,11 @@
 #include <kernel/include/ulmk_thread_internal.h>
 #include <kernel/include/ulmk_sched.h>
 #include <kernel/include/ulmk_xcall.h>
+#include <kernel/include/ulmk_ipc_owner.h>
+#if ULMK_CONFIG_ENABLE_SMP
+#include <kernel/include/ulmk_ipiq.h>
+#include <kernel/include/ulmk_klock.h>
+#endif
 #include <kernel/include/ulmk_percpu.h>
 #include <kernel/include/ulmk_mem_internal.h>
 #include <kernel/include/ulmk_ep_internal.h>
@@ -48,6 +53,9 @@
  */
 static sys_dlist_t UL_KERNEL_BSS tcb_registry;
 static bool        UL_KERNEL_BSS tcb_registry_inited;
+#if ULMK_CONFIG_ENABLE_SMP
+static uint32_t UL_KERNEL_BSS next_generation;
+#endif
 #ifdef THREAD_UNIT_TEST
 static ulmk_tid_t  UL_KERNEL_BSS tid_counter;
 #endif
@@ -82,6 +90,7 @@ int ulmk_thread_init(ulmk_thread_t *th, const ulmk_thread_attr_t *attr, void *st
 	th->saved_prio  = attr->priority;
 	th->state       = UL_THREAD_STATE_READY;
 	th->blocked_reason = UL_BLOCKED_NONE;
+	th->suspend_on_wake = false;
 	th->privilege   = attr->privilege;
 #ifdef THREAD_UNIT_TEST
 	th->tid         = ++tid_counter;
@@ -103,6 +112,7 @@ int ulmk_thread_init(ulmk_thread_t *th, const ulmk_thread_attr_t *attr, void *st
 	th->wcet_out          = NULL;
 
 	th->cap_flags = (attr->privilege == ULMK_PRIV_KERNEL) ? ULMK_CAP_ALL : 0u;
+	th->resource_mask = 0u;
 	ulmk_area_set_init(&th->areas);
 
 	th->stack_region = (ulmk_arch_region_t){ 0 };
@@ -142,9 +152,17 @@ int ulmk_thread_init(ulmk_thread_t *th, const ulmk_thread_attr_t *attr, void *st
 			 attr->privilege);
 #endif
 
-	/* Register in the TCB registry (append at tail). */
+#if ULMK_CONFIG_ENABLE_SMP
+	th->wake_pending = 0u;
+	th->killing = false;
+	ulmk_arch_spin_lock(&g_ulmk_lock_thread);
+	th->generation = ++next_generation;
+#endif
 	tcb_registry_ensure_init();
 	sys_dlist_append(&tcb_registry, &th->reg_node);
+#if ULMK_CONFIG_ENABLE_SMP
+	ulmk_arch_spin_unlock(&g_ulmk_lock_thread);
+#endif
 
 	return ULMK_OK;
 }
@@ -201,12 +219,20 @@ void ulmk_thread_set_state(ulmk_thread_t *th, uint8_t state)
  */
 void ulmk_thread_free(ulmk_thread_t *th)
 {
+#if ULMK_CONFIG_ENABLE_SMP
+	/* The IPC owner detached all wait nodes before acknowledging kill. */
+	ulmk_arch_spin_lock(&g_ulmk_lock_thread);
+#else
 	ulmk_timeout_disarm(th);
+#endif
 
 	if (sys_dnode_is_linked(&th->reg_node)) {
 		sys_dlist_remove(&th->reg_node);
 		sys_dnode_init(&th->reg_node);
 	}
+#if ULMK_CONFIG_ENABLE_SMP
+	ulmk_arch_spin_unlock(&g_ulmk_lock_thread);
+#endif
 
 	ulmk_mem_thread_release(th);
 
@@ -284,31 +310,56 @@ static void *stack_alloc(size_t *size)
 #endif
 }
 
+#if ULMK_CONFIG_ENABLE_SMP
+static uint32_t start_remote(void *arg)
+{
+	ulmk_thread_t *th = arg;
+
+	ulmk_sched_enqueue(th);
+	return th->tid;
+}
+#endif
+
 /*
  * spawn — allocate TCB and stack from the kernel heap, derive caps and
  * areas from the creator, and enqueue.  Returns the new TID or
  * ULMK_TID_INVALID.  The TCB is its own block so no user window covers it.
  */
-uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
+uint32_t ulmk_kern_thread_spawn(uintptr_t attr_ptr)
 {
-	const ulmk_thread_attr_t *uattr =
-		(const ulmk_thread_attr_t *)(uintptr_t)attr_ptr;
+	const volatile ulmk_thread_attr_t *uattr =
+		(const volatile ulmk_thread_attr_t *)attr_ptr;
 	ulmk_thread_t *cur = ulmk_sched_current();
 	ulmk_thread_attr_t attr;
 	ulmk_thread_t *th;
 	void          *stack;
 	int            ret;
 
-	if (!cur || !uattr || !uattr->entry || uattr->stack_size == 0)
+	if (!cur || !uattr) {
 		return (uint32_t)ULMK_TID_INVALID;
-	if (uattr->privilege > cur->privilege)
+	}
+	/* Validate the same snapshot used to build the child's context. */
+	attr = *uattr;
+	if (!attr.entry || !attr.stack_size ||
+	    (unsigned int)attr.privilege > ULMK_PRIV_DRIVER ||
+	    attr.privilege > cur->privilege) {
 		return (uint32_t)ULMK_TID_INVALID;
+	}
+	if (attr.resource_mask & ~cur->resource_mask) {
+		return (uint32_t)ULMK_TID_INVALID;
+	}
+	if (attr.caps == ULMK_CAP_NONE) {
+		if (attr.resource_mask) {
+			return (uint32_t)ULMK_TID_INVALID;
+		}
+	} else if (attr.caps & ~ULMK_CAP_ALL) {
+		return (uint32_t)ULMK_TID_INVALID;
+	}
 
 	/*
 	 * Grow the requested stack by the arch kernel-stack reserve so the full
 	 * user stack survives the per-thread carve (see ULMK_ARCH_KSTACK_SIZE).
 	 */
-	attr = *uattr;
 #if !ULMK_CONFIG_ENABLE_SMP
 	/*
 	 * UP builds have a single RQ.  Absorb affinity quietly so apps that
@@ -339,11 +390,12 @@ uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
 	}
 	th->stack_alloc = stack;
 
-	if (attr.caps == ULMK_CAP_INHERIT) {
-		th->cap_flags = cur->cap_flags;
+	th->cap_flags = attr.caps == ULMK_CAP_INHERIT ? cur->cap_flags :
+			cur->cap_flags & attr.caps;
+	th->resource_mask = attr.resource_mask;
+	if (attr.caps == ULMK_CAP_INHERIT && !attr.resource_mask) {
+		th->resource_mask = cur->resource_mask;
 		ret = ulmk_mem_thread_inherit(th, cur);
-	} else {
-		th->cap_flags = cur->cap_flags & (uint8_t)attr.caps;
 	}
 	if (ret != ULMK_OK) {
 		ulmk_arch_ctx_free(&th->ctx);
@@ -351,6 +403,12 @@ uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
 		return (uint32_t)ULMK_TID_INVALID;
 	}
 
+#if ULMK_CONFIG_ENABLE_SMP
+	/* Publish the initial ready node before exposing the handle. */
+	if (th->cpu != ulmk_arch_cpu_id()) {
+		return ulmk_xcall(th->cpu, start_remote, th);
+	}
+#endif
 	ulmk_sched_enqueue(th);
 #ifdef THREAD_UNIT_TEST
 	return (uint32_t)th->tid;
@@ -359,13 +417,10 @@ uint32_t ulmk_kern_thread_spawn(uint32_t attr_ptr)
 #endif
 }
 
-static uint32_t thread_kill_local(uint32_t tid)
+static uint32_t detach_waiter(void *arg)
 {
-	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
+	ulmk_thread_t *th = arg;
 	ulmk_thread_t *peer;
-
-	if (!th || th->state == UL_THREAD_STATE_DEAD)
-		return (uint32_t)(int32_t)ULMK_ESRCH;
 
 	ulmk_timeout_disarm(th);
 
@@ -408,6 +463,31 @@ static uint32_t thread_kill_local(uint32_t tid)
 		th->ipc_sender = ULMK_TID_INVALID;
 	}
 
+	th->blocked_reason = UL_BLOCKED_NONE;
+	return 0u;
+}
+
+static uint32_t thread_kill_local(uint32_t tid)
+{
+	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
+
+	if (!th || th->state == UL_THREAD_STATE_DEAD) {
+		return (uint32_t)ULMK_ESRCH;
+	}
+#if ULMK_CONFIG_ENABLE_SMP
+	/* A reciprocal call can service another control before detach returns. */
+	th->killing = true;
+	(void)ulmk_xcall(ULMK_IPC_CPU, detach_waiter, th);
+	/* CPU0 published any racing wake before acknowledging the detach. */
+	if (ulmk_ipiq_observe(&th->wake_pending)) {
+		ulmk_xcall_service();
+		if (ulmk_ipiq_observe(&th->wake_pending)) {
+			ulmk_kern_trap_panic();
+		}
+	}
+#else
+	(void)detach_waiter(th);
+#endif
 	th->state = UL_THREAD_STATE_DEAD;
 	ulmk_sched_dequeue(th);
 
@@ -422,30 +502,7 @@ static uint32_t thread_kill_local(uint32_t tid)
 	return 0;
 }
 
-#if ULMK_CONFIG_ENABLE_SMP
-static uint32_t thread_kill_xcall(void *arg)
-{
-	return thread_kill_local((uint32_t)(uintptr_t)arg);
-}
-#endif
-
-/*
- * A thread only ever runs on its own CPU, so it is killed there: from here
- * it could be mid-instruction on that CPU while its TCB and areas go away.
- */
-uint32_t ulmk_kern_thread_kill(uint32_t tid)
-{
-#if ULMK_CONFIG_ENABLE_SMP
-	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
-
-	if (th && th->cpu != (uint8_t)ulmk_arch_cpu_id())
-		return ulmk_xcall(th->cpu, thread_kill_xcall,
-				  (void *)(uintptr_t)tid);
-#endif
-	return thread_kill_local(tid);
-}
-
-uint32_t ulmk_kern_thread_suspend(uint32_t tid)
+static uint32_t thread_suspend_local(uint32_t tid)
 {
 	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
 
@@ -454,6 +511,11 @@ uint32_t ulmk_kern_thread_suspend(uint32_t tid)
 	if (th->state == UL_THREAD_STATE_DEAD)
 		return (uint32_t)(int32_t)ULMK_EINVAL;
 
+	/* Never detach the wait node or let resume complete a pending syscall. */
+	if (th->state == UL_THREAD_STATE_BLOCKED) {
+		th->suspend_on_wake = true;
+		return ULMK_OK;
+	}
 	th->state = UL_THREAD_STATE_SUSPENDED;
 	ulmk_sched_dequeue(th);
 	/* Self-suspend: trap exit sees !RUNNING and switches. */
@@ -461,12 +523,16 @@ uint32_t ulmk_kern_thread_suspend(uint32_t tid)
 	return 0;
 }
 
-uint32_t ulmk_kern_thread_resume(uint32_t tid)
+static uint32_t thread_resume_local(uint32_t tid)
 {
 	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
 
 	if (!th)
 		return (uint32_t)(int32_t)ULMK_ESRCH;
+	if (th->suspend_on_wake) {
+		th->suspend_on_wake = false;
+		return ULMK_OK;
+	}
 	if (th->state != UL_THREAD_STATE_SUSPENDED)
 		return (uint32_t)(int32_t)ULMK_EINVAL;
 
@@ -474,7 +540,7 @@ uint32_t ulmk_kern_thread_resume(uint32_t tid)
 	return 0;
 }
 
-uint32_t ulmk_kern_thread_set_prio(uint32_t tid, uint32_t prio)
+static uint32_t thread_set_prio_local(uint32_t tid, uint32_t prio)
 {
 	ulmk_thread_t *th = ulmk_thread_by_tid((ulmk_tid_t)tid);
 
@@ -489,6 +555,101 @@ uint32_t ulmk_kern_thread_set_prio(uint32_t tid, uint32_t prio)
 		th->priority = (uint8_t)prio;
 	}
 	return 0;
+}
+
+#if ULMK_CONFIG_ENABLE_SMP
+struct control {
+	uint32_t tid;
+	uint32_t generation;
+	uint32_t op;
+	uint32_t prio;
+};
+
+static uint32_t control_local(void *arg)
+{
+	const struct control *c = arg;
+	ulmk_thread_t *th;
+
+	/* Do not dereference a stale pointer after a queued request. */
+	ulmk_arch_spin_lock(&g_ulmk_lock_thread);
+	SYS_DLIST_FOR_EACH_CONTAINER(&tcb_registry, th, reg_node) {
+		if (th->tid == c->tid && th->generation == c->generation &&
+		    th->cpu == ulmk_arch_cpu_id()) {
+			break;
+		}
+	}
+	ulmk_arch_spin_unlock(&g_ulmk_lock_thread);
+	if (!th || th->killing) {
+		return (uint32_t)ULMK_ESRCH;
+	}
+	switch (c->op) {
+	case ULMK_SYS_THREAD_KILL:
+		return thread_kill_local(c->tid);
+	case ULMK_SYS_THREAD_SUSPEND:
+		return thread_suspend_local(c->tid);
+	case ULMK_SYS_THREAD_RESUME:
+		return thread_resume_local(c->tid);
+	default:
+		return thread_set_prio_local(c->tid, c->prio);
+	}
+}
+
+static uint32_t control_send(uint32_t tid, uint32_t op, uint32_t prio)
+{
+	struct control req = { .tid = tid, .op = op, .prio = prio };
+	ulmk_thread_t *th;
+	uint32_t cpu = ULMK_NR_CPUS;
+
+	ulmk_arch_spin_lock(&g_ulmk_lock_thread);
+	SYS_DLIST_FOR_EACH_CONTAINER(&tcb_registry, th, reg_node) {
+		if (th->tid == tid) {
+			cpu = th->cpu;
+			req.generation = th->generation;
+			break;
+		}
+	}
+	ulmk_arch_spin_unlock(&g_ulmk_lock_thread);
+	if (cpu == ULMK_NR_CPUS) {
+		return (uint32_t)ULMK_ESRCH;
+	}
+	return ulmk_xcall(cpu, control_local, &req);
+}
+#endif
+
+uint32_t ulmk_kern_thread_kill(uint32_t tid)
+{
+#if ULMK_CONFIG_ENABLE_SMP
+	return control_send(tid, ULMK_SYS_THREAD_KILL, 0u);
+#else
+	return thread_kill_local(tid);
+#endif
+}
+
+uint32_t ulmk_kern_thread_suspend(uint32_t tid)
+{
+#if ULMK_CONFIG_ENABLE_SMP
+	return control_send(tid, ULMK_SYS_THREAD_SUSPEND, 0u);
+#else
+	return thread_suspend_local(tid);
+#endif
+}
+
+uint32_t ulmk_kern_thread_resume(uint32_t tid)
+{
+#if ULMK_CONFIG_ENABLE_SMP
+	return control_send(tid, ULMK_SYS_THREAD_RESUME, 0u);
+#else
+	return thread_resume_local(tid);
+#endif
+}
+
+uint32_t ulmk_kern_thread_set_prio(uint32_t tid, uint32_t prio)
+{
+#if ULMK_CONFIG_ENABLE_SMP
+	return control_send(tid, ULMK_SYS_THREAD_SET_PRIO, prio);
+#else
+	return thread_set_prio_local(tid, prio);
+#endif
 }
 
 uint32_t ulmk_kern_thread_get_prio(uint32_t tid)
@@ -508,8 +669,9 @@ uint32_t ulmk_kern_cap_grant(uint32_t target_tid, uint32_t caps)
 	if (!cur || !target)
 		return (uint32_t)(int32_t)ULMK_ESRCH;
 
-	if ((cur->cap_flags & (uint8_t)caps) != (uint8_t)caps)
+	if (caps & ~(uint32_t)cur->cap_flags) {
 		return (uint32_t)(int32_t)ULMK_EPERM;
+	}
 
 	target->cap_flags |= (uint8_t)caps;
 	return (uint32_t)ULMK_OK;

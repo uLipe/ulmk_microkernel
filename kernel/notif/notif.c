@@ -15,10 +15,8 @@
 #include <kernel/include/ulmk_notif_internal.h>
 #include <kernel/include/ulmk_ep_internal.h>
 #include <kernel/include/ulmk_sched.h>
+#include <kernel/include/ulmk_ipc_owner.h>
 #include <kernel/include/ulmk_timeout_internal.h>
-#ifndef UL_UNIT_TEST
-#include <kernel/include/ulmk_klock.h>
-#endif
 #include <kernel/syscall/syscall_router.h>
 
 #ifndef UL_UNIT_TEST
@@ -36,16 +34,11 @@ static void notif_wait_timeout_cb(struct ulmk_timeout *to)
 	ulmk_thread_t *th =
 		SYS_DLIST_CONTAINER_OF(to, ulmk_thread_t, timeout);
 	ulmk_notif_obj_t *n;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	if (!th || th->state != UL_THREAD_STATE_BLOCKED ||
-	    th->blocked_reason != UL_BLOCKED_NOTIF)
-		goto out;
+	    th->blocked_reason != UL_BLOCKED_NOTIF) {
+		return;
+	}
 
 	n = ulmk_notif_by_id(th->blocked_notif);
 	if (n && n->waiter == th)
@@ -56,12 +49,6 @@ static void notif_wait_timeout_cb(struct ulmk_timeout *to)
 	th->blocked_reason = UL_BLOCKED_NONE;
 	th->state          = UL_THREAD_STATE_READY;
 	ulmk_sched_enqueue_locked(th);
-
-out:
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-	ulmk_sched_kick_pending();
-#endif
 }
 
 int ulmk_notif_obj_init(ulmk_notif_obj_t *n, ulmk_notif_t id)
@@ -100,16 +87,16 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 	ulmk_notif_obj_t *n;
 	ulmk_thread_t    *w;
 	uint32_t          delivered;
-	int               need_disarm = 0;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
+
+#if ULMK_CONFIG_ENABLE_SMP
+	/* Board IRQs can enter here directly, outside the syscall router. */
+	if (ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+		return (int32_t)ulmk_ipc_forward(ULMK_SYS_NOTIF_SIGNAL, notif_id, bits, 0u, 0u);
+	}
 #endif
 
 	n = ulmk_notif_by_id(notif_id);
 	if (!n) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -117,31 +104,26 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 
 	w = n->waiter;
 	if (!w || w->state != UL_THREAD_STATE_BLOCKED) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
 	delivered = n->bits & w->notif_wait_mask;
 	if (!delivered) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
 	n->bits          &= ~delivered;
 	n->waiter         = NULL;
+	w->blocked_notif  = ULMK_NOTIF_INVALID;
 	w->notif_received = delivered;
-	if (w->timeout.cb)
-		need_disarm = 1;
+	if (w->timeout.cb) {
+		ulmk_timeout_disarm(w);
+	}
 
 	if (w->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF) {
 		ulmk_recv_or_notif_result_t *rn = w->rn_result_outptr;
 
 		ulmk_ep_recv_queue_remove(w);
-		w->blocked_notif = ULMK_NOTIF_INVALID;
 		if (rn) {
 			rn->is_notif   = 1;
 			rn->notif_bits = delivered;
@@ -157,22 +139,7 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 
 	w->blocked_reason = UL_BLOCKED_NONE;
 	w->state          = UL_THREAD_STATE_READY;
-	/*
-	 * Enqueue under IPC so an ISR signal cannot race a wait that still
-	 * holds the lock between unlock and RQ insert (lost wake / stuck
-	 * flood in silicon_irq_stress).  ep_reply uses unlock-first because
-	 * it can deadlock with call's IPC→RQ order across CPUs.
-	 */
 	ulmk_sched_enqueue_locked(w);
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
-	/* Timer lock must not nest under ipc (see ulmk_klock.h). */
-	if (need_disarm)
-		ulmk_timeout_disarm(w);
-#ifndef UL_UNIT_TEST
-	ulmk_sched_kick_pending();
-#endif
 	return 0;
 }
 
@@ -181,15 +148,9 @@ int notif_wait_impl(ulmk_notif_t notif_id, uint32_t mask, uint32_t *out)
 	ulmk_notif_obj_t *n;
 	ulmk_thread_t    *cur;
 	uint32_t          matched;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 
 	n = ulmk_notif_by_id(notif_id);
 	if (!n || !out) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -197,17 +158,11 @@ int notif_wait_impl(ulmk_notif_t notif_id, uint32_t mask, uint32_t *out)
 	if (matched) {
 		n->bits &= ~matched;
 		*out = matched;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -232,15 +187,9 @@ int notif_wait_impl(ulmk_notif_t notif_id, uint32_t mask, uint32_t *out)
 		cur->blocked_notif  = ULMK_NOTIF_INVALID;
 		ulmk_sched_enqueue_locked(cur);
 		*out = matched;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 	/* Wake writes *notif_bits_outptr; switch deferred to trap exit. */
 	return 0;
 }
@@ -251,21 +200,12 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 	ulmk_notif_obj_t *n;
 	ulmk_thread_t *cur;
 	uint32_t matched;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (ulmk_ms_to_ticks(timeout_ms) == 0u)
 		return -ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 	n = ulmk_notif_by_id(notif_id);
 	if (!n || !out) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -273,17 +213,11 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 	if (matched) {
 		n->bits &= ~matched;
 		*out = matched;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
-	cur = ulmk_sched_current();
+	cur = ulmk_ipc_caller();
 	if (!cur) {
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return -ULMK_EINVAL;
 	}
 
@@ -308,23 +242,11 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 		cur->blocked_notif  = ULMK_NOTIF_INVALID;
 		ulmk_sched_enqueue_locked(cur);
 		*out = matched;
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
 		return 0;
 	}
 
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-#endif
-	/*
-	 * Arm after dropping ipc — never nest timer under ipc (ulmk_klock.h).
-	 * If signal already woke us, the timeout cb sees non-blocked and no-ops.
-	 */
+	/* The IPC owner serializes registration, signal and expiry. */
 	if (ulmk_timeout_arm(cur, timeout_ms, notif_wait_timeout_cb) != ULMK_OK) {
-#ifndef UL_UNIT_TEST
-		key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_ipc);
-#endif
 		if (cur->state == UL_THREAD_STATE_BLOCKED &&
 		    cur->blocked_reason == UL_BLOCKED_NOTIF &&
 		    n->waiter == cur) {
@@ -335,10 +257,6 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 			cur->state             = UL_THREAD_STATE_READY;
 			ulmk_sched_enqueue_locked(cur);
 		}
-#ifndef UL_UNIT_TEST
-		ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_ipc, key);
-		ulmk_sched_kick_pending();
-#endif
 		return -ULMK_EINVAL;
 	}
 	return 0;
@@ -416,6 +334,11 @@ uint32_t ulmk_kern_notif_create(void)
 
 uint32_t ulmk_kern_notif_destroy(uint32_t notif_id)
 {
+#if ULMK_CONFIG_ENABLE_SMP
+	if (ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+		return ulmk_ipc_forward(ULMK_SYS_NOTIF_DESTROY, notif_id, 0u, 0u, 0u);
+	}
+#endif
 	return (uint32_t)(int32_t)notif_destroy_impl((ulmk_notif_t)notif_id);
 }
 

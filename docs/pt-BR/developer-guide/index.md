@@ -1,0 +1,60 @@
+# Guia do desenvolvedor: acompanhe um pedido pelo kernel
+
+[![Read this documentation in English](../../assets/icons/en.svg)](../../en/developer-guide/index.md)
+
+Uma aplicação pede ao serviço de amostragem uma leitura do canal 3. Para o
+cliente, basta uma chamada de função. Até ela retornar, o processador pode
+executar o servidor, uma tarefa sem relação com a leitura e uma rotina de
+interrupção. Quem pode escrever a resposta? O que mantém a pilha do cliente
+intacta enquanto ele está fora da CPU? E se o dispositivo nunca terminar?
+
+Vamos acompanhar esse exemplo na implementação. O protocolo de amostragem
+é didático; as funções e os casos da suíte do SDK indicados nos links são
+reais. Comece com uma CPU e o serviço já inicializado. A cada capítulo,
+mudamos uma hipótese para ver quais garantias continuam valendo.
+
+## Roteiro de leitura
+
+1. [Os dois retornos de uma syscall](syscall.md). Comece no servidor, à
+   espera de uma amostra. Acompanhe separadamente o código de retorno e o
+   buffer de saída.
+2. [A vida de uma thread](threads.md). Volte ao boot. Descubra quem cria o
+   servidor, onde fica o contexto quando ele para e o que o faz voltar à CPU.
+3. [Uma mensagem e uma prioridade emprestada](ipc.md). Acompanhe o cliente
+   até a fila do servidor e depois inverta a ordem de chegada. Veja quando
+   a prioridade muda.
+4. [Da interrupção ao driver](irq.md). Siga o evento de conclusão até o
+   servidor e entenda por que a segunda interrupção depende de um ACK.
+5. [Delegação e isolamento](memory.md). Troque uma amostra por um bloco de
+   leituras. Decida quem pode mapear o dispositivo, ler o bloco e liberá-lo.
+
+Depois, coloque o cliente na CPU0 e o servidor na CPU1. A
+[especificação de SMP](../../smp_spec.pt-BR.md) acompanha essas mesmas
+transições entre CPUs e detalha a vida útil das requisições, os custos e as
+latências medidas.
+
+## Mapa do sistema
+
+Exemplo de organização. A lista de serviços e as regiões de memória dependem da configuração.
+
+![Onde um pedido entra no kernel](../../assets/diagrams/architecture.pt-BR.png)
+
+[Fonte Draw.io](../../assets/diagrams/architecture.pt-BR.drawio)
+
+## Como ler o código
+
+Faça três perguntas a cada passo: **de quem é o estado que muda, quem pode
+alterá-lo e quando a mudança se torna visível?** O bloco de controle da
+thread (TCB) guarda o estado dela mesmo quando a CPU executa outra thread.
+Compare os [campos do TCB](../../../kernel/include/ulmk_thread_internal.h)
+com os [campos por CPU](../../../kernel/include/ulmk_percpu.h). A thread
+que espera um resultado nem sempre é a `current` na CPU que o produz.
+
+Para saber o que a aplicação pode esperar, consulte o
+[guia do usuário](../user-guide/index.md) e a [API pública](../../api_spec.pt-BR.md).
+Para portar o kernel, comece pela [interface de arquitetura](../../arch_api_spec.pt-BR.md)
+e pelo [guia de portabilidade](../porting/index.md). A disposição dos
+registradores e a programação do controlador ficam nessa camada; elas não
+definem o que significa o sucesso de uma chamada.
+
+Comece pela [espera do servidor](syscall.md) ou volte à [visão geral](../overview/index.md).

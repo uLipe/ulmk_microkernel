@@ -13,20 +13,17 @@
 #include <stdint.h>
 #include <ulmk/microkernel.h>
 #include <ulmk/board.h>
-
-#define VIRT_BASE        0xBF000000UL
-#define VIRT_REGION_SIZE 0x40U
-#define VIRT_EXIT_OFF    0x28U
+#include <ulmk/resources.h>
 
 __attribute__((noreturn)) void ulmk_board_sim_exit(int code)
 {
 	volatile uint32_t *reg;
 
-	reg = (volatile uint32_t *)((uintptr_t)ulmk_mem_map(
-		(void *)VIRT_BASE,
-		VIRT_REGION_SIZE,
-		ULMK_PERM_READ | ULMK_PERM_WRITE,
-		ULMK_MMAP_PERIPH) + VIRT_EXIT_OFF);
+	reg = ulmk_mem_map_resource(ULMK_RESOURCE_ID_FINISHER,
+				    ULMK_PERM_READ | ULMK_PERM_WRITE);
+	if ((uintptr_t)reg != ULMK_DT_FINISHER_BASE) {
+		ulmk_thread_exit();
+	}
 
 	*reg = (uint32_t)code;
 

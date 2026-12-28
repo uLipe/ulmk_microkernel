@@ -1,0 +1,10 @@
+> user/eperm
+.ok u_irq
+> drv/cap
+.ok d_spawn
+.ok d_irq_ok
+.ok d_mmap_ok
+> root/pos
+.ok r_spawn
+pass=19 fail=0
+SILICON_CAP_NEG: PASS

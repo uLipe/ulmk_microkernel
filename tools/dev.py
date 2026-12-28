@@ -44,6 +44,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -538,7 +539,7 @@ def _qemu_only_shell(board: dict, build_subdir: str) -> str:
 
 def _sdk_build_shell(board_container: str, board: dict, board_name: str,
                      clean: bool, optimize_size: bool = False,
-                     enable_mmu: bool = False) -> str:
+                     enable_mmu: bool = False, boot_banner: int = 2) -> str:
     """Compile kernel + arch + board into a distributable SDK directory.
 
     Delegates the actual work to tools/sdk_build.sh so the exact build and
@@ -561,7 +562,8 @@ def _sdk_build_shell(board_container: str, board: dict, board_name: str,
         f" --toolchain {toolchain}"
         f" --chip-dir {board_container}"
         f" --arch {arch}"
-        f" --board-name {board_name}"
+        f" --board-name {shlex.quote(board_name)}"
+        f" --boot-banner {boot_banner}"
         f" --build-dir {build}"
         f" --out-dir {sdk}"
         f"{clean_flag}{size_flag}"
@@ -584,7 +586,7 @@ def _run_sdk_build(args: argparse.Namespace) -> None:
     shell_cmd = _sdk_build_shell(
         board_container, board, board_name, args.clean,
         getattr(args, "optimize_size", False),
-        getattr(args, "enable_mmu", False))
+        getattr(args, "enable_mmu", False), args.boot_banner)
 
     cmd = _base_docker_cmd(interactive=False) + [
         "--volume", f"{BUILD_DIR}:/build",
@@ -677,10 +679,11 @@ def _run_build(args: argparse.Namespace) -> None:
         board_host,
     )
     component_flags = _component_cmake_flags(enabled, board_host)
-    if "silicon_wcet" in enabled:
-        component_flags.append("-DULMK_CONFIG_SYSCALL_WCET=1")
+    component_flags.append(f"-DULMK_CONFIG_BOOT_BANNER={args.boot_banner}")
+    wcet = "silicon_wcet" in enabled or args.syscall_wcet
+    component_flags.append(f"-DULMK_CONFIG_SYSCALL_WCET={int(wcet)}")
     enable_smp = bool(getattr(args, "enable_smp", False))
-    if "silicon_smp_smoke" in enabled:
+    if SILICON_SMP_ONLY.intersection(enabled):
         enable_smp = True
     enable_mmu = bool(getattr(args, "enable_mmu", False))
     if enable_mmu and board.get("ULMK_BOARD_HAVE_SV32") != "1":
@@ -696,6 +699,8 @@ def _run_build(args: argparse.Namespace) -> None:
             enable_smp, getattr(args, "optimize_size", False), enable_mmu)
         return
 
+    if board_container == "/board":
+        component_flags.append(f"-DULMK_BOARD_NAME={shlex.quote(board_host.name)}")
     elf = BUILD_DIR / build_subdir / "ulmk"
     if run_qemu and not args.clean and elf.is_file():
         shell_cmd = _qemu_only_shell(board, build_subdir)
@@ -774,6 +779,8 @@ def _discover_tests(kind: str, arch: str | None = None,
         if not d.is_dir() or not (d / "Makefile").exists():
             continue
         if d.name.endswith("_e2e") or d.name == "sdk_suite":
+            continue
+        if d.name == "boot_banner" and arch != "riscv":
             continue
         is_unit = d.name.endswith("_unit")
         if (kind == "unit") == is_unit:
@@ -903,7 +910,7 @@ def _run_all_shell(kind: str, tests: list[str], arch: str,
 
 
 SILICON_TIMEOUT = 90
-SILICON_SMP_ONLY = frozenset({"silicon_smp_smoke"})
+SILICON_SMP_ONLY = frozenset({"silicon_smp_smoke", "silicon_smp_ipc"})
 # icount's cycle counter is one virtual clock shared by every hart: the
 # instructions another hart runs while a syscall is in flight land in its
 # sample, so per-hart WCET is only meaningful on single-hart QEMU.
@@ -914,10 +921,14 @@ SILICON_UP_ONLY = {
 # would measure host scheduling noise; icount makes it count instructions.
 SILICON_QEMU_EXTRA = {
     "silicon_wcet": "-icount shift=0",
+    # The 1 ms sleep check has a 5 ms upper bound. Host descheduling
+    # must not advance mtime while the guest cannot take an interrupt.
+    "silicon_stress": "-icount shift=0",
 }
 # Cases that need board hardware a QEMU machine does not model.
 SILICON_QEMU_SKIP = {
     "silicon_device_manager": "no device-manager adapters (board_devices)",
+    "silicon_smp_ipc": "physical STM clock required; use sdk_suite/smp_ipc_mesh on QEMU",
 }
 
 
@@ -1267,6 +1278,16 @@ examples:
         "--optimize-size",
         action="store_true",
         help="Compile kernel/arch with -Os instead of the default -Ofast",
+    )
+    build_p.add_argument(
+        "--boot-banner",
+        type=int, choices=(0, 1, 2), default=2,
+        help="Boot banner: 0 off, 1 compact, 2 full (default)",
+    )
+    build_p.add_argument(
+        "--syscall-wcet",
+        action="store_true",
+        help="Instrument the syscall router in the demo ELF (automatic for silicon_wcet)",
     )
     build_p.add_argument(
         "--enable-smp",

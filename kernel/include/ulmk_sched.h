@@ -66,12 +66,6 @@ void		 ulmk_sched_request_resched(void);
 
 void		 ulmk_sched_enqueue(ulmk_thread_t *t);
 void		 ulmk_sched_dequeue(ulmk_thread_t *t);
-#if ULMK_CONFIG_ENABLE_SMP
-/* Send deferred remote IPIs (call after releasing IPC locks). */
-void		 ulmk_sched_kick_pending(void);
-#else
-static inline void ulmk_sched_kick_pending(void) { }
-#endif
 /*
  * Same as enqueue/dequeue — kernel/ISR gateways already mask IRQs.
  * Kept as explicit aliases for call sites that used to nest irq_save.

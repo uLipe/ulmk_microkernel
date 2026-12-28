@@ -28,6 +28,7 @@ import sys
 KERNEL_DEFAULTS = {
     "ULMK_CONFIG_MAX_IRQ_BINDINGS": 16,   # irq.c static binding table
     "ULMK_CONFIG_DEBUG_PRINTK":     1,    # ulmk_printk.c (0 = no-op)
+    "ULMK_CONFIG_BOOT_BANNER":      2,    # 0 off, 1 compact, 2 full
     "ULMK_CONFIG_SYSCALL_WCET":     0,    # kernel cycle slot around syscalls
     "ULMK_CONFIG_ENABLE_SMP":       0,    # 1 = multi-CPU sched (needs NUM_CPU>1)
     "ULMK_CONFIG_TICK_HZ":          1000, # kernel timing-wheel tick rate
@@ -36,6 +37,7 @@ KERNEL_DEFAULTS = {
     "ULMK_CONFIG_BOARD_IRQ_CTRL":   0,    # 1 = board interrupt-controller hooks
     "ULMK_CONFIG_BOARD_IRQ_CLAIM":  0,    # 1 = board sees IRQs before dispatch
     "ULMK_CONFIG_BOARD_PMP_EXTRA":  0,    # 1 = board adds protection entries
+    "ULMK_CONFIG_BOARD_RESOURCES":  0,    # generated physical resource catalog
     "ULMK_CONFIG_FPU":              1,    # 1 = hard-float ABI + FP context
     "ULMK_CONFIG_SIM_EXIT":         0,    # 1 = board can stop the simulator
     "ULMK_CONFIG_MMU":              0,    # 1 = page tables instead of the MPU
@@ -44,6 +46,7 @@ KERNEL_DEFAULTS = {
 # Inclusive range checks for numeric policy symbols.
 KERNEL_RANGES = {
     "ULMK_CONFIG_MAX_IRQ_BINDINGS": (1, 256),
+    "ULMK_CONFIG_BOOT_BANNER":      (0, 2),
     "ULMK_CONFIG_SYSCALL_WCET":     (0, 1),
     "ULMK_CONFIG_ENABLE_SMP":       (0, 1),
     "ULMK_CONFIG_TICK_HZ":          (1, 10000),
@@ -52,6 +55,7 @@ KERNEL_RANGES = {
     "ULMK_CONFIG_BOARD_IRQ_CTRL":   (0, 1),
     "ULMK_CONFIG_BOARD_IRQ_CLAIM":  (0, 1),
     "ULMK_CONFIG_BOARD_PMP_EXTRA":  (0, 1),
+    "ULMK_CONFIG_BOARD_RESOURCES":  (0, 1),
     "ULMK_CONFIG_FPU":              (0, 1),
     "ULMK_CONFIG_SIM_EXIT":         (0, 1),
     "ULMK_CONFIG_MMU":              (0, 1),

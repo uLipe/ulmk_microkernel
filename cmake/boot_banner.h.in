@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef ULMK_BOOT_BANNER_H
+#define ULMK_BOOT_BANNER_H
+
+#include <ulmk/config.h>
+#include <arch_config.h>
+
+#define ULMK_BANNER_ID "ulmk Microkernel v@VERSION@@revision@"
+#define ULMK_BANNER_STR_(x) #x
+#define ULMK_BANNER_STR(x) ULMK_BANNER_STR_(x)
+
+#ifdef ULMK_BOARD_CONSOLE_BANNER
+#define ULMK_BANNER_NL "\r\n"
+#else
+#define ULMK_BANNER_NL "\n"
+#endif
+
+#if ULMK_CONFIG_ENABLE_SMP
+#define ULMK_BANNER_MODE "SMP (" ULMK_BANNER_STR(ULMK_ARCH_NUM_CPU) " CPUs)"
+#else
+#define ULMK_BANNER_MODE "UP"
+#endif
+
+#if ULMK_CONFIG_MMU
+#define ULMK_BANNER_PROTECTION "Sv32 MMU"
+#else
+#define ULMK_BANNER_PROTECTION "@protection@"
+#endif
+
+#if ULMK_CONFIG_BOOT_BANNER == 1
+#define ULMK_BOOT_BANNER \
+	ULMK_BANNER_ID " | @ARCH@ @CPU@ | @BOARD@ | " ULMK_BANNER_MODE ULMK_BANNER_NL
+#elif ULMK_CONFIG_BOOT_BANNER == 2
+#define ULMK_BOOT_BANNER \
+	"       _           _" ULMK_BANNER_NL \
+	" _   _| |_ __ ___ | | __" ULMK_BANNER_NL \
+	"| | | | | '_ ` _ \\| |/ /" ULMK_BANNER_NL \
+	"| |_| | | | | | | |   <" ULMK_BANNER_NL \
+	" \\__,_|_|_| |_| |_|_|\\_\\" ULMK_BANNER_NL \
+	ULMK_BANNER_NL \
+	ULMK_BANNER_ID ULMK_BANNER_NL ULMK_BANNER_NL \
+	"Architecture      : @ARCH@" ULMK_BANNER_NL \
+	"CPU               : @CPU@" ULMK_BANNER_NL \
+	"Board             : @BOARD@" ULMK_BANNER_NL \
+	"Execution         : " ULMK_BANNER_MODE ULMK_BANNER_NL \
+	"Memory protection : " ULMK_BANNER_PROTECTION ULMK_BANNER_NL \
+	"System tick       : " ULMK_BANNER_STR(ULMK_CONFIG_TICK_HZ) " Hz" ULMK_BANNER_NL \
+	"Scheduler         : Bitmap RT" ULMK_BANNER_NL ULMK_BANNER_NL
+#endif
+
+#endif

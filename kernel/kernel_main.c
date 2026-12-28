@@ -17,11 +17,16 @@
 #include <kernel/include/ulmk_irq_internal.h>
 #include <kernel/include/ulmk_mem_internal.h>
 #include <kernel/include/ulmk_percpu.h>
+#include <kernel/include/ulmk_ipc_owner.h>
 #include <kernel/include/ulmk_printk.h>
 #include <kernel/include/ulmk_syscall_wcet_internal.h>
 #include <kernel/include/ulmk_timer.h>
 #include <kernel/include/ulmk_xcall.h>
 #include <kernel/syscall/syscall_router.h>
+
+#if ULMK_CONFIG_DEBUG_PRINTK && ULMK_CONFIG_BOOT_BANNER && !defined(ULMK_BOARD_CONSOLE_BANNER)
+#include <ulmk/boot_banner.h>
+#endif
 
 /* Linker-provided user pool boundaries (defined in .user_pool section). */
 extern uint8_t _ulmk_user_pool_start[];
@@ -48,7 +53,6 @@ void ulmk_kern_ipi_resched(void)
 void ulmk_kern_ipi_from_isr(void)
 {
 	ulmk_xcall_service();
-	ulmk_sched_request_resched();
 	/*
 	 * Early IPI before sched_start publishes current: arm needs_resched
 	 * only.  sched_start must not clear it on SMP (see sched.c).
@@ -62,6 +66,11 @@ void ulmk_kern_ipi_from_isr(void)
 
 void ulmk_kern_timer_pulse(void)
 {
+#if ULMK_CONFIG_ENABLE_SMP
+	if (ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+		return;
+	}
+#endif
 	ulmk_timer_tick();
 }
 
@@ -299,6 +308,9 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	ulmk_thread_attr_t attr = {0};
 	uint32_t           cpu;
 
+#ifdef ULMK_BOOT_BANNER
+	ulmk_printk("%s", ULMK_BOOT_BANNER);
+#endif
 	ulmk_printk("ulmk: kernel entry\n");
 
 	ulmk_sched_init();
@@ -353,6 +365,10 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	attr.cpu        = 0u;
 	ulmk_thread_init(&root_thread_g, &attr, root_stack_g);
 	root_thread_g.cap_flags = ULMK_CAP_ALL;
+#if ULMK_CONFIG_BOARD_RESOURCES
+	/* Snapshot the boot probe result before any userspace thread runs. */
+	root_thread_g.resource_mask = info->resource_mask;
+#endif
 	ulmk_sched_enqueue(&root_thread_g);
 
 #ifdef ULMK_CSA_CTX_EARLY_TEST

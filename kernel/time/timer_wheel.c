@@ -15,10 +15,6 @@
 #include <ulmk/microkernel.h>
 #include <kernel/include/ulmk_timer.h>
 #include <kernel/include/ulmk_percpu.h>
-#ifndef UL_UNIT_TEST
-#include <kernel/include/ulmk_klock.h>
-#include <ulmk_arch.h>
-#endif
 
 struct timer_wheel {
 	sys_dlist_t buckets[ULMK_TIMER_LVL_DEPTH][ULMK_TIMER_LVL_SIZE];
@@ -27,30 +23,12 @@ struct timer_wheel {
 	uint64_t    pending[ULMK_TIMER_LVL_DEPTH];
 };
 
-/*
- * TriCore: keep the wheel out of early .kernel_bss — growing that region
- * pushes .isr_stack across ORIGIN(KERNEL_RAM)+0x8000 (_small_data_ / A0).
- * Other arches keep the wheel in normal BSS.
- */
-#if defined(__tricore__) && !defined(UL_UNIT_TEST)
-#define ULMK_TIMER_WHEEL_SECTION \
-	__attribute__((section(".user_bss"), aligned(8)))
-#else
-#define ULMK_TIMER_WHEEL_SECTION
-#endif
-
-static struct timer_wheel g_wheels[ULMK_NR_CPUS] ULMK_TIMER_WHEEL_SECTION;
+/* Only the IPC owner arms, cancels or expires a timeout. */
+static struct timer_wheel wheel;
 
 static struct timer_wheel *wheel_of(void)
 {
-	uint32_t cpu;
-
-#ifndef UL_UNIT_TEST
-	cpu = ulmk_arch_timer_wheel_cpu() % (uint32_t)ULMK_NR_CPUS;
-#else
-	cpu = 0u;
-#endif
-	return &g_wheels[cpu];
+	return &wheel;
 }
 
 static unsigned int calc_index(uint64_t expires, unsigned int lvl, uint64_t clk)
@@ -101,18 +79,14 @@ static unsigned int calc_wheel_index(uint64_t expires, uint64_t clk,
 
 void ulmk_timer_init(void)
 {
-	uint32_t cpu;
 	unsigned int lvl;
 	unsigned int b;
 
-	for (cpu = 0u; cpu < (uint32_t)ULMK_NR_CPUS; cpu++) {
-		struct timer_wheel *w = &g_wheels[cpu];
-
-		w->clk = 0u;
-		for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
-			w->pending[lvl] = 0u;
-			for (b = 0u; b < ULMK_TIMER_LVL_SIZE; b++)
-				sys_dlist_init(&w->buckets[lvl][b]);
+	wheel.clk = 0u;
+	for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
+		wheel.pending[lvl] = 0u;
+		for (b = 0u; b < ULMK_TIMER_LVL_SIZE; b++) {
+			sys_dlist_init(&wheel.buckets[lvl][b]);
 		}
 	}
 }
@@ -122,9 +96,6 @@ int ulmk_timer_add(struct ulmk_timeout *to, uint32_t delta_ticks)
 	struct timer_wheel *w;
 	unsigned int lvl;
 	unsigned int bucket;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!to || !to->cb)
 		return ULMK_EINVAL;
@@ -133,9 +104,6 @@ int ulmk_timer_add(struct ulmk_timeout *to, uint32_t delta_ticks)
 	if (delta_ticks > ULMK_TIMER_TIMEOUT_MAX)
 		return ULMK_EINVAL;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_timer);
-#endif
 	w = wheel_of();
 
 	if (sys_dnode_is_linked(&to->node))
@@ -146,25 +114,16 @@ int ulmk_timer_add(struct ulmk_timeout *to, uint32_t delta_ticks)
 	sys_dlist_append(&w->buckets[lvl][bucket], &to->node);
 	w->pending[lvl] |= (1ull << bucket);
 
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_timer, key);
-#endif
 	return ULMK_OK;
 }
 
 bool ulmk_timer_cancel(struct ulmk_timeout *to)
 {
 	bool removed = false;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	if (!to)
 		return false;
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_timer);
-#endif
 	if (sys_dnode_is_linked(&to->node)) {
 		sys_dlist_remove(&to->node);
 		sys_dnode_init(&to->node);
@@ -174,9 +133,6 @@ bool ulmk_timer_cancel(struct ulmk_timeout *to)
 		 * clearing would require a full bucket walk.
 		 */
 	}
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_timer, key);
-#endif
 	return removed;
 }
 
@@ -224,15 +180,9 @@ void ulmk_timer_run(void)
 	struct timer_wheel *w;
 	sys_dlist_t pending;
 	unsigned int lvl;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	sys_dlist_init(&pending);
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_timer);
-#endif
 	w = wheel_of();
 
 	for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
@@ -250,11 +200,6 @@ void ulmk_timer_run(void)
 		collect_bucket(w, lvl, bucket, &pending);
 	}
 
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_timer, key);
-#endif
-
-	/* Callbacks run with the timer lock released. */
 	expire_list(&pending);
 }
 
@@ -282,19 +227,10 @@ static void wheel_advance_collect(struct timer_wheel *w, sys_dlist_t *pending)
 void ulmk_timer_tick(void)
 {
 	sys_dlist_t pending;
-#ifndef UL_UNIT_TEST
-	ulmk_arch_irq_key_t key;
-#endif
 
 	sys_dlist_init(&pending);
 
-#ifndef UL_UNIT_TEST
-	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_timer);
-#endif
 	wheel_advance_collect(wheel_of(), &pending);
-#ifndef UL_UNIT_TEST
-	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_timer, key);
-#endif
 
 	expire_list(&pending);
 }

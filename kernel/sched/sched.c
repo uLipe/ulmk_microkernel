@@ -20,13 +20,22 @@
 #include <kernel/include/ulmk_thread_internal.h>
 #include <kernel/include/ulmk_mem_internal.h>
 #include <kernel/include/ulmk_percpu.h>
+#if ULMK_CONFIG_ENABLE_SMP
+#include <kernel/include/ulmk_ipiq.h>
+#endif
 #include <ulmk_arch.h>
 
 static const ulmk_sched_class_t * UL_KERNEL_BSS sched_class;
 
 void ulmk_sched_mpu_switch(const ulmk_thread_t *th)
 {
-	ulmk_arch_mpu_switch(&th->stack_region, th->stack_region.size ? 1u : 0u,
+#if ULMK_ARCH_MPU_EAGER_PHYS
+	const ulmk_arch_region_t *pin = &th->areas.physical;
+#else
+	const ulmk_arch_region_t *pin = &th->stack_region;
+#endif
+
+	ulmk_arch_mpu_switch(pin, pin->size ? 1u : 0u,
 			     th->privilege == ULMK_PRIV_KERNEL ? 0u : 1u);
 }
 
@@ -38,21 +47,9 @@ void sched_mark_preempt_if_higher(ulmk_thread_t *t)
 
 	pc  = ulmk_percpu_of(t->cpu);
 	cur = pc->current;
-	if (!cur || (t != cur && t->priority < cur->priority))
+	if (!cur || (t != cur && t->priority < cur->priority)) {
 		pc->needs_resched = true;
-
-#if ULMK_CONFIG_ENABLE_SMP
-	/*
-	 * Remote RQ is only examined on that CPU.  Defer the IPI into
-	 * ipi_pending so callers can drop IPC/RQ locks first; flushed by
-	 * ulmk_sched_kick_pending() (trap exit / explicit wake paths).
-	 * Idle has no tick — without a kick the remote never notices.
-	 */
-	if (t->cpu != (uint8_t)ulmk_arch_cpu_id() &&
-	    ulmk_percpu_of(t->cpu)->online) {
-		ulmk_percpu()->ipi_pending |= (1u << t->cpu);
 	}
-#endif
 }
 
 static void sched_reap_dead(ulmk_thread_t *prev)
@@ -160,22 +157,27 @@ void ulmk_sched_request_resched(void)
 	ulmk_percpu()->needs_resched = true;
 }
 
-#if ULMK_CONFIG_ENABLE_SMP
-void ulmk_sched_kick_pending(void)
+static void enqueue_local(ulmk_thread_t *t)
 {
-	struct ulmk_percpu *pc = ulmk_percpu();
-	uint32_t            pending;
-	uint32_t            cpu;
-
-	pending = pc->ipi_pending;
-	if (!pending)
+	if (t->suspend_on_wake) {
+		t->suspend_on_wake = false;
+		t->state = UL_THREAD_STATE_SUSPENDED;
 		return;
-	pc->ipi_pending = 0u;
-
-	for (cpu = 0u; cpu < (uint32_t)ULMK_NR_CPUS; cpu++) {
-		if (pending & (1u << cpu))
-			ulmk_arch_send_ipi(cpu);
 	}
+	sched_class->enqueue(t);
+	sched_mark_preempt_if_higher(t);
+}
+
+#if ULMK_CONFIG_ENABLE_SMP
+static uint32_t wake_local(void *arg)
+{
+	ulmk_thread_t *t = arg;
+
+	if (t->state == UL_THREAD_STATE_READY) {
+		enqueue_local(t);
+	}
+	ulmk_ipiq_publish(&t->wake_pending, 0u);
+	return 0u;
 }
 #endif
 
@@ -193,12 +195,26 @@ void ulmk_sched_resched(void)
 
 void ulmk_sched_enqueue(ulmk_thread_t *t)
 {
-	sched_class->enqueue(t);
-	sched_mark_preempt_if_higher(t);
+#if ULMK_CONFIG_ENABLE_SMP
+	/* Only the bootstrap CPU initializes a secondary's offline idle RQ. */
+	if (t->cpu != ulmk_arch_cpu_id() && t != ulmk_percpu_of(t->cpu)->idle) {
+		t->wake = (struct ulmk_request){ wake_local, t, NULL };
+		ulmk_ipiq_publish(&t->wake_pending, 1u);
+		ulmk_xcall_post(t->cpu, &t->wake);
+		return;
+	}
+#endif
+	enqueue_local(t);
 }
 
 void ulmk_sched_dequeue(ulmk_thread_t *t)
 {
+#if ULMK_CONFIG_ENABLE_SMP
+	/* A proxy blocking the remote syscall caller never owns a ready node. */
+	if (t->cpu != ulmk_arch_cpu_id()) {
+		return;
+	}
+#endif
 	sched_class->dequeue(t);
 }
 
@@ -228,9 +244,6 @@ void ulmk_sched_trap_dispatch(bool from_isr)
 	ulmk_thread_t      *cur;
 	ulmk_thread_t      *next;
 	bool                want;
-
-	/* Flush before any switch so remotes can run while we continue. */
-	ulmk_sched_kick_pending();
 
 	pc = ulmk_percpu();
 	cur = pc->current;

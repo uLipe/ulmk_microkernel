@@ -4,50 +4,26 @@
  *
  * QEMU TC3xx console — boards/qemu_tc3xx/qemu_console.c
  *
- * Linumiz QEMU-AURIX VIRT debug device (hw/tricore/tricore_virt.c):
- *   0xBF000020  uint32_t  write byte → putchar on QEMU stdout
- *   0xBF000028  uint32_t  write code → exit(code) inside QEMU
- *
- * Two separate interfaces:
- *
- *  1. Kernel hook — ulmk_printk_char_out() / ulmk_sim_exit()
- *     Called from kernel/supervisor context.  Uses direct MMIO access.
- *
- *  2. Userspace console — console_init() / console_puts() / console_printf()
- *     Called from driver-privilege threads.  Maps the device via
- *     ulmk_mem_map(ULMK_MMAP_PERIPH) and uses a self-contained format engine
- *     (no libc stdio dependency).
+ * The legacy API uses the same IPC server as board_console_* so the root
+ * thread never needs to map the console or pass its area to children.
  */
 
 #include <stdint.h>
 #include <stdarg.h>
 #include <ulmk/microkernel.h>
+#include "board_console.h"
 #include "console.h"
-
-#define VIRT_BASE        0xBF000000UL
-#define VIRT_REGION_SIZE 0x40U
-#define VIRT_PUTCHAR_OFF 0x20U
-
-static volatile uint32_t *s_putchar_reg;
 
 void console_init(void)
 {
-	uintptr_t base;
-
-	base = (uintptr_t)ulmk_mem_map((void *)VIRT_BASE, VIRT_REGION_SIZE,
-				     ULMK_PERM_READ | ULMK_PERM_WRITE,
-				     ULMK_MMAP_PERIPH);
-	s_putchar_reg = (volatile uint32_t *)(base + VIRT_PUTCHAR_OFF);
+	if (board_console_start(NULL) == ULMK_TID_INVALID) {
+		ulmk_thread_exit();
+	}
 }
 
 void console_puts(const char *s)
 {
-	if (!s_putchar_reg)
-		return;
-	if (!s)
-		s = "(null)";
-	while (*s)
-		*s_putchar_reg = (uint32_t)(uint8_t)*s++;
+	board_console_puts(s ? s : "(null)");
 }
 
 /*
@@ -57,8 +33,7 @@ void console_puts(const char *s)
 
 static void emit_char(char c)
 {
-	if (s_putchar_reg)
-		*s_putchar_reg = (uint32_t)(uint8_t)c;
+	board_console_putc(c);
 }
 
 static void emit_u32_dec(uint32_t v)

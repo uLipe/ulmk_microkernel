@@ -403,7 +403,8 @@ static bool user_mem_fault(const uint32_t *frame)
 void _arm_fault_dispatch(uint32_t exc, uint32_t *frame, uint32_t exc_return)
 {
 #ifdef ULMK_TEST_BUILD
-	if (frame) {
+	/* A MemManage instruction fault may have stacked a device address. */
+	if (exc == 3u && frame) {
 		const uint16_t *fpc = (const uint16_t *)(uintptr_t)frame[6];
 
 		if (fpc && *fpc == 0xbeabu)

@@ -268,7 +268,8 @@ int ulmk_dev_manager_init(void)
 	attr.arg = NULL;
 	attr.priority = 1u;
 	attr.stack_size = 2048u;
-	attr.privilege = ULMK_PRIV_DRIVER;
+	attr.privilege = ULMK_PRIV_USER;
+	attr.caps = ULMK_CAP_NONE;
 	tid = ulmk_thread_create(&attr);
 	if (tid == ULMK_TID_INVALID)
 		return ULMK_ENOMEM;

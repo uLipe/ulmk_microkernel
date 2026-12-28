@@ -3,10 +3,8 @@
  * ARMv8-M MPU (PMSAv8) — arch/arm/mpu_v8m.c
  *
  * PMSAv8 uses base/limit register pairs with a 32-byte granule and no
- * power-of-two constraint, so kernel stack/heap regions map exactly.  Two MAIR
- * attribute sets are defined: index 0 = normal write-back, index 1 = device.
- * Privileged code keeps default access via PRIVDEFENA; only user-visible regions
- * are programmed (static user-text + MMIO, then per-thread dynamic regions).
+ * power-of-two constraint. PRIVDEFENA keeps the privileged background map.
+ * Only user text and static RAM are permanent; MMIO is loaded on fault.
  *
  * Compiled only for ARMv8-M builds; the file is empty when ULMK_ARCH_ARMV8M=0.
  */
@@ -41,38 +39,29 @@
 
 static void region_disable(uint8_t slot)
 {
+	/* Zeroing RBAR first would extend the live region down to address 0. */
 	REG32(ULMK_ARCH_MPU_RNR)  = slot;
-	REG32(ULMK_ARCH_MPU_RBAR) = 0u;
 	REG32(ULMK_ARCH_MPU_RLAR) = 0u;
+}
+
+static bool region_valid(uintptr_t base, uintptr_t size)
+{
+	return size && !((base | size) & 0x1Fu) && size - 1u <= UINTPTR_MAX - base;
 }
 
 static void region_program(uint8_t slot, uintptr_t base, uintptr_t size,
 			   uint32_t rbar_attr, uint32_t rlar_attr)
 {
-	uintptr_t limit;
+	uintptr_t limit = base + (size - 1u);
 
-	if (size == 0u) {
-		region_disable(slot);
+	if (!region_valid(base, size)) {
+		ulmk_kern_trap_panic();
 		return;
 	}
-
-	base  &= ~0x1Fu;
-	limit  = (base + size - 1u) & ~0x1Fu;
 
 	REG32(ULMK_ARCH_MPU_RNR)  = slot;
 	REG32(ULMK_ARCH_MPU_RBAR) = (uint32_t)base | rbar_attr;
 	REG32(ULMK_ARCH_MPU_RLAR) = ((uint32_t)limit & ~0x1Fu) | rlar_attr | RLAR_EN;
-}
-
-static uint32_t perm_to_rbar(uint32_t perms)
-{
-	uint32_t attr;
-
-	attr = (perms & ULMK_PERM_WRITE) ? RBAR_AP_RW_ANY : RBAR_AP_RO_ANY;
-	if (!(perms & ULMK_PERM_EXEC))
-		attr |= RBAR_XN;
-	attr |= RBAR_SH_OUTER;
-	return attr;
 }
 
 static void program_static_user(void)
@@ -81,15 +70,11 @@ static void program_static_user(void)
 	extern uint8_t _ulmk_user_text_end[];
 	extern uint8_t _ulmk_user_ram_start[];
 	extern uint8_t _ulmk_user_pool_start[];
-	extern uintptr_t _ulmk_mem_periph_base[];
-	extern uintptr_t _ulmk_mem_periph_end[];
 
 	uintptr_t utext_lo = (uintptr_t)_ulmk_user_text_start;
 	uintptr_t utext_hi = (uintptr_t)_ulmk_user_text_end;
 	uintptr_t uram_lo  = (uintptr_t)_ulmk_user_ram_start;
 	uintptr_t uram_hi  = (uintptr_t)_ulmk_user_pool_start;
-	uintptr_t mmio_lo  = (uintptr_t)_ulmk_mem_periph_base;
-	uintptr_t mmio_hi  = (uintptr_t)_ulmk_mem_periph_end;
 
 	if (utext_hi > utext_lo)
 		region_program(ULMK_ARCH_MPU_UTEXT, utext_lo, utext_hi - utext_lo,
@@ -104,12 +89,6 @@ static void program_static_user(void)
 			       RLAR_ATTR_NORMAL);
 	else
 		region_disable(ULMK_ARCH_MPU_URAM);
-
-	if (mmio_hi > mmio_lo)
-		region_program(ULMK_ARCH_MPU_MMIO, mmio_lo, mmio_hi - mmio_lo,
-			       RBAR_AP_RW_ANY | RBAR_XN, RLAR_ATTR_DEVICE);
-	else
-		region_disable(ULMK_ARCH_MPU_MMIO);
 }
 
 void ulmk_arch_mpu_init(void)
@@ -165,28 +144,19 @@ void ulmk_arch_mpu_configure(uint8_t prs, const ulmk_arch_region_t *regions,
  * lazy windows never overlap one, since the fault that asks for them could
  * not have happened inside a static window.
  */
-static bool covered_by_static(uintptr_t base, uintptr_t size)
+static bool covered_by_uram(const ulmk_arch_region_t *r)
 {
 	extern uint8_t _ulmk_user_ram_start[];
 	extern uint8_t _ulmk_user_pool_start[];
-	extern uintptr_t _ulmk_mem_periph_base[];
-	extern uintptr_t _ulmk_mem_periph_end[];
 
-	uintptr_t end = base + size;
-
-	if (base >= (uintptr_t)_ulmk_user_ram_start &&
-	    end  <= (uintptr_t)_ulmk_user_pool_start)
-		return true;
-	if (base >= (uintptr_t)_ulmk_mem_periph_base &&
-	    end  <= (uintptr_t)_ulmk_mem_periph_end)
-		return true;
-	return false;
+	return r->base >= (uintptr_t)_ulmk_user_ram_start &&
+	       r->base < (uintptr_t)_ulmk_user_pool_start &&
+	       r->size <= (uintptr_t)_ulmk_user_pool_start - r->base;
 }
 
 #define MPU_FREE_SLOTS	(((1u << ULMK_ARCH_MPU_REGIONS) - 1u) & \
 			 ~((1u << ULMK_ARCH_MPU_UTEXT) | \
-			   (1u << ULMK_ARCH_MPU_URAM) | \
-			   (1u << ULMK_ARCH_MPU_MMIO)))
+			   (1u << ULMK_ARCH_MPU_URAM)))
 
 /*
  * Single core.  @g_mpu_pinned is the key: the TCB's own pinned list, so the
@@ -217,12 +187,11 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 	uint8_t  slot;
 	uint8_t  i;
 
-	/*
-	 * Kernel threads run privileged under PRIVDEFENA and never touch user
-	 * memory: leave the windows, but forget the owner so the next user
-	 * thread (even the same one) is rebuilt against its current areas.
-	 */
 	if (prs == ULMK_ARCH_PRS_KERNEL) {
+		if (g_mpu_dyn) {
+			ulmk_arch_mpu_flush();
+			g_mpu_dyn = 0u;
+		}
 		g_mpu_pinned = NULL;
 		return;
 	}
@@ -235,14 +204,20 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 			region_disable(slot);
 	}
 	for (i = 0u; regions && i < count && free; i++) {
-		if (regions[i].size == 0u ||
-		    covered_by_static(regions[i].base, regions[i].size))
+		const ulmk_arch_region_t *r = &regions[i];
+
+		if (!r->size || covered_by_uram(r)) {
 			continue;
+		}
+		if (r->type != ULMK_REGION_STACK) {
+			ulmk_kern_trap_panic();
+			return;
+		}
 		slot = (uint8_t)__builtin_ctz(free);
 		free &= ~(1u << slot);
-		region_program(slot, regions[i].base, regions[i].size,
-			       perm_to_rbar(regions[i].perms),
-			       type_to_rlar(regions[i].type));
+		region_program(slot, r->base, r->size,
+			       RBAR_AP_RW_ANY | RBAR_XN | RBAR_SH_OUTER,
+			       RLAR_ATTR_NORMAL);
 	}
 	mpu_sync();
 
@@ -268,9 +243,10 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 	uint8_t  slot;
 	uint8_t  i;
 
-	if (!g_mpu_dyn || win->size < 32u || (win->base & 0x1Fu) ||
-	    (win->size & 0x1Fu))
+	if (!g_mpu_dyn || !(win->perms & ULMK_PERM_READ) ||
+	    (win->perms & ULMK_PERM_EXEC) || !region_valid(win->base, win->size)) {
 		return false;
+	}
 
 	/* The window is live yet the access faulted: a real violation. */
 	for (m = g_mpu_dyn; m; m &= m - 1u) {
@@ -290,7 +266,8 @@ bool ulmk_arch_mpu_load(const ulmk_arch_region_t *win)
 
 	/* Disable first: a half-written pair must never describe a region. */
 	region_disable(slot);
-	region_program(slot, win->base, win->size, perm_to_rbar(win->perms),
+	rbar = (win->perms & ULMK_PERM_WRITE) ? RBAR_AP_RW_ANY : RBAR_AP_RO_ANY;
+	region_program(slot, win->base, win->size, rbar | RBAR_XN | RBAR_SH_OUTER,
 		       type_to_rlar(win->type));
 	mpu_sync();
 	return true;

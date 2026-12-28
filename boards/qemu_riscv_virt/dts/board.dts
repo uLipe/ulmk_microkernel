@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+/dts-v1/;
+
+/ {
+	compatible = "riscv-virtio";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	/* The ELF occupies the first MiB of virt DRAM (-m 16M). */
+	code@80000000 {
+		ulmk,name = "KERNEL_FLASH";
+		reg = <0x80000000 0x40000>;
+	};
+	data@80040000 {
+		ulmk,name = "KERNEL_RAM";
+		reg = <0x80040000 0xc0000>;
+	};
+	memory@80100000 {
+		device_type = "memory";
+		ulmk,name = "SHARED_RAM";
+		ulmk,id = <0>;
+		ulmk,kind = "ram";
+		reg = <0x80100000 0x10000>;
+	};
+	memory@80200000 {
+		device_type = "memory";
+		ulmk,name = "USER_HEAP";
+		ulmk,id = <6>;
+		ulmk,kind = "ram";
+		reg = <0x80200000 0x40000>;
+	};
+	soc@0 {
+		ulmk,name = "PERIPH";
+		reg = <0 0x20000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		serial@10000000 {
+			ulmk,name = "CONSOLE";
+			ulmk,id = <1>;
+			ulmk,kind = "mmio";
+			reg = <0x10000000 0x1000>;
+		};
+		rtc@101000 {
+			ulmk,name = "RTC";
+			ulmk,id = <2>;
+			ulmk,kind = "mmio";
+			reg = <0x101000 0x1000>;
+		};
+		finisher@100000 {
+			ulmk,name = "FINISHER";
+			ulmk,id = <4>;
+			ulmk,kind = "mmio";
+			reg = <0x100000 0x1000>;
+		};
+		clint@2000000 {
+			ulmk,name = "CLINT";
+			reg = <0x02000000 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			/* Separate Sv32 pages; MTIMECMP stays kernel-only. */
+			msip@2000000 {
+				ulmk,name = "IRQ_TRIGGER";
+				ulmk,id = <3>;
+				ulmk,kind = "mmio";
+				reg = <0x02000000 0x1000>;
+			};
+			mtime@200b000 {
+				ulmk,name = "MTIME_PAGE";
+				ulmk,id = <5>;
+				ulmk,kind = "mmio";
+				reg = <0x0200b000 0x1000>;
+			};
+		};
+		plic@c000000 {
+			ulmk,name = "PLIC";
+			reg = <0x0c000000 0x600000>;
+		};
+	};
+};
