@@ -87,6 +87,11 @@ jobs:
           docker pull "$IMG"
           docker tag  "$IMG" ulipe-microkernel:dev
 
+      - name: Check documentation links and language pairs
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
+            ulipe-microkernel:dev python3 tools/docs.py
+
       - name: Build kernel (hello_world)
         run: |
           python3 tools/dev.py build --no-components --component hello_world
