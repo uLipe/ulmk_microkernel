@@ -28,7 +28,7 @@ usage() {
 	echo "usage: $0 --toolchain FILE --chip-dir DIR --arch ARCH \\" >&2
 	echo "          --board-name NAME --build-dir DIR --out-dir DIR \\" >&2
 	echo "          [--clean] [--optimize-size] [--enable-smp] [--enable-irq-attach] \\" >&2
-	echo "          [--enable-mmu]" >&2
+	echo "          [--enable-mmu] [--boot-banner 0|1|2]" >&2
 	exit 2
 }
 
@@ -43,6 +43,7 @@ OPTIMIZE_SIZE=0
 ENABLE_SMP=0
 ENABLE_IRQ_ATTACH=0
 ENABLE_MMU=0
+BOOT_BANNER=2
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -50,6 +51,7 @@ while [ $# -gt 0 ]; do
 	--chip-dir)   CHIP_DIR="$2";  shift 2;;
 	--arch)       ARCH="$2";      shift 2;;
 	--board-name) BOARD_NAME="$2"; shift 2;;
+	--boot-banner) BOOT_BANNER="$2"; shift 2;;
 	--build-dir)  BUILD_DIR="$2"; shift 2;;
 	--out-dir)    OUT_DIR="$2";   shift 2;;
 	--clean)      CLEAN=1;        shift;;
@@ -112,6 +114,8 @@ COMP_ENABLE_FLAGS="-DULMK_COMP_ulmk_device_manager_ENABLED=ON"
 cmake -S "$WORKSPACE" -B "$BUILD_DIR" \
 	-DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
 	-DULMK_CHIP_DIR="$CHIP_DIR" \
+	-DULMK_BOARD_NAME="$BOARD_NAME" \
+	-DULMK_CONFIG_BOOT_BANNER="$BOOT_BANNER" \
 	-DULMK_SDK=ON \
 	${OPT_SIZE_FLAG} \
 	${SMP_FLAG} \

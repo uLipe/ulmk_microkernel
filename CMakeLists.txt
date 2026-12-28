@@ -78,6 +78,7 @@ execute_process(
         --board-config "${ULMK_CHIP_DIR}/board_config.h"
         --set "ULMK_CONFIG_MAX_IRQ_BINDINGS=${ULMK_CONFIG_MAX_IRQ_BINDINGS}"
         --set "ULMK_CONFIG_DEBUG_PRINTK=${ULMK_CONFIG_DEBUG_PRINTK}"
+        --set "ULMK_CONFIG_BOOT_BANNER=${ULMK_CONFIG_BOOT_BANNER}"
         --set "ULMK_CONFIG_SYSCALL_WCET=${ULMK_CONFIG_SYSCALL_WCET}"
         --set "ULMK_CONFIG_ENABLE_SMP=${ULMK_CONFIG_ENABLE_SMP}"
         --set "ULMK_CONFIG_TICK_HZ=${ULMK_CONFIG_TICK_HZ}"
@@ -306,4 +307,25 @@ else()
     add_custom_command(TARGET ulmk POST_BUILD
         COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:ulmk>"
         COMMENT "Memory usage")
+endif()
+
+if(ULMK_CONFIG_BOOT_BANNER AND ULMK_CONFIG_DEBUG_PRINTK)
+    if(NOT DEFINED ULMK_BOARD_NAME)
+        get_filename_component(ULMK_BOARD_NAME "${ULMK_CHIP_DIR}" NAME)
+    endif()
+    # Refresh even when HEAD changes without a CMake reconfigure.
+    add_custom_target(ulmk_banner
+        COMMAND "${CMAKE_COMMAND}"
+            "-DVERSION=${PROJECT_VERSION}" "-DARCH=${ULMK_ARCH}"
+            "-DCPU=${ULMK_BOARD_CPU}" "-DBOARD=${ULMK_BOARD_NAME}"
+            "-DOUT=${CMAKE_BINARY_DIR}/generated/ulmk/boot_banner.h"
+            -P "${CMAKE_SOURCE_DIR}/cmake/boot_banner.cmake"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/generated/ulmk/boot_banner.h"
+        VERBATIM)
+    add_dependencies(ulmk_kernel ulmk_banner)
+    if(ULMK_SDK)
+        add_dependencies(ulmk_board ulmk_banner)
+    else()
+        add_dependencies(ulmk ulmk_banner)
+    endif()
 endif()

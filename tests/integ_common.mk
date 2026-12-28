@@ -69,12 +69,14 @@ TIMEOUT_CMD  := timeout --kill-after=5 $(QEMU_TIMEOUT)
 
 .PHONY: all run clean gen_config
 
+# Whitebox images have no CMake project version or board identity.
 gen_config:
 	@if [ -f "$(BOARD)/dts/board.dts" ]; then \
 		python3 -B $(ROOT)/tools/gen_resources.py $(BOARD)/dts/board.dts $(GEN_INC); \
 	fi
 	@python3 $(ROOT)/tools/gen_config.py \
 		--out-dir $(GEN_INC) \
+		--set ULMK_CONFIG_BOOT_BANNER=0 \
 		$(INTEG_CONFIG) \
 		--board-config $(BOARD)/board_config.h
 

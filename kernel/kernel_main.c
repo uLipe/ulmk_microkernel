@@ -24,6 +24,10 @@
 #include <kernel/include/ulmk_xcall.h>
 #include <kernel/syscall/syscall_router.h>
 
+#if ULMK_CONFIG_DEBUG_PRINTK && ULMK_CONFIG_BOOT_BANNER && !defined(ULMK_BOARD_CONSOLE_BANNER)
+#include <ulmk/boot_banner.h>
+#endif
+
 /* Linker-provided user pool boundaries (defined in .user_pool section). */
 extern uint8_t _ulmk_user_pool_start[];
 extern uint8_t _ulmk_user_pool_end[];
@@ -304,6 +308,9 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	ulmk_thread_attr_t attr = {0};
 	uint32_t           cpu;
 
+#ifdef ULMK_BOOT_BANNER
+	ulmk_printk("%s", ULMK_BOOT_BANNER);
+#endif
 	ulmk_printk("ulmk: kernel entry\n");
 
 	ulmk_sched_init();
