@@ -1,0 +1,3 @@
+DUAL_ULMK: QEMU local calls=128 elapsed_us=560983
+DUAL_ULMK: QEMU remote calls=128 elapsed_us=12945535
+DUAL_ULMK: PASS

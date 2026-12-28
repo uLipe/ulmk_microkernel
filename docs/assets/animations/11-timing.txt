@@ -1,0 +1,9 @@
+SILICON_WCET: REPORT
+unit=cpu_cycles slot=kern_pure
+n=8 tol%=10 floor=2
+root_cpu=0
+affinity_cpu1 spawn=ok
+> thread
+thread_self 65/65/65 o1=1
+thread_yield 189/189/189 o1=1
+SILICON_WCET: PASS

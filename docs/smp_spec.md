@@ -1,8 +1,18 @@
 # SMP ownership and interprocessor requests
 
+[![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](smp_spec.pt-BR.md)
+
+Move the sampling server in the [developer guide](en/developer-guide/index.md)
+to CPU1 and leave the client on CPU0. The client still calls an endpoint;
+the server still replies to a TID. What changes is who may edit each
+queue. CPU0 can finish a delivery without being allowed to choose the
+next thread on CPU1. This specification follows that boundary and records
+the cost measured on TC275 Lite.
+
 This is an incremental design inspired by [DragonFly's IPI queues](https://leaf.dragonflybsd.org/mailarchive/kernel/2005-02/msg00009.html).
-An internal request is not an application endpoint. No caller can submit
-a kernel function pointer through a syscall. Affinity is immutable.
+An interprocessor interrupt (IPI) alerts a CPU to queued work. The queue
+(IPIQ) is internal, not an application endpoint. User code cannot submit
+an IPIQ function pointer through a syscall. Thread affinity is immutable.
 
 ## Ownership in the current implementation
 
@@ -22,12 +32,22 @@ sharding. Even two threads on CPU1 visit CPU0 for IPC. Only CPU0 advances
 the wheel; other local tick interrupts can still trigger scheduling.
 The registry, IRQ, area and allocator locks remain, in that nesting order.
 
+For a forwarded call, [`ulmk_ipc_forward`](../kernel/syscall/syscall_router.c)
+packages a pointer to the caller's thread control block (TCB), the syscall
+number and four arguments.
+`ipc_execute` saves and restores the previous `ipc_caller` around routing.
+The wait implementation must use `ulmk_ipc_caller()` for that transaction:
+`ulmk_sched_current()` would identify the thread interrupted on CPU0.
+The distinction matters even during nested request service.
+
 ### Ready queue lookup
 
-Each CPU keeps eight 32-bit priority masks and a 32-bit summary. A summary
-bit is set iff the corresponding mask is nonzero; a priority bit stays
+In [bitmap_rt.c](../kernel/sched/bitmap_rt.c), each CPU keeps eight 32-bit
+priority masks and a 32-bit summary. A summary bit is set if and only if
+the corresponding mask is nonzero; a priority bit stays
 set until the last FIFO peer leaves. Priority zero is the most significant
-bit. For any nonempty queue `peek_next` and `pick_next` do two CLZ operations
+bit of the first mask. For any nonempty queue `peek_next` and `pick_next`
+count leading zeros (CLZ) twice
 instead of testing up to eight words to reach idle. There is no CLZ on zero.
 This trades four bytes per CPU and summary maintenance on updates for a
 fixed lookup path. Both versions were O(1) for 256 priorities. The unit
@@ -35,7 +55,10 @@ suite walks all priorities and checks both removal paths and group reuse.
 
 ### Request lifetime and progress
 
-Each ordered pair has a four-pointer SPSC ring in shared kernel memory.
+Each ordered pair has a [four-pointer ring](../kernel/include/ulmk_ipiq.h)
+in coherent shared kernel memory, with one producer and one consumer
+(SPSC). Aligned 32-bit atomics must be lock-free. Unsigned `head - tail`
+distinguishes full from empty across counter wrap without losing a slot.
 Publish the slot before the head (release), observe the head before the
 slot (acquire). The reverse handshake on the tail allows reuse of a slot,
 not of the request. Every successful push sends a hardware IPI. Each
@@ -51,11 +74,13 @@ synchronous requests with a 32-bit generation checked against the live
 registry. This protects in-flight requests, not stale user handles or
 generation wrap. Both registry lookups are linear in live thread count.
 
-Synchronous requests and their replies live on the sender's stack. A
-release/acquire completion publishes the result after the last access.
+In [xcall.c](../kernel/sched/xcall.c), synchronous requests and their
+replies live on the sender's stack. A release/acquire handshake publishes
+the result after the last access.
 While waiting for a free slot or an ACK, the sender services incoming
 requests with local IRQs still off. No slot is reserved for replies: they
-are direct stores. Exhausting the `2^20` poll budget panics instead of
+are direct stores. Posting and waiting for completion each have a `2^20`
+poll budget. Exhausting either budget panics instead of
 abandoning a live pointer. This is not a wall-clock bound: callbacks can
 themselves service requests. Re-entry depth and worst-case progress under
 sustained saturation have not been established. Idle never polls; context
@@ -63,20 +88,25 @@ switches occur at syscall or ISR exit.
 
 ### Representative paths
 
-```text
-Local 0 → 0, waiting server
-  client trap → CPU0 rendezvous + priority donation → ready server
-  trap exit → server → reply trap → restore priority + ready client
+**Local call, waiting server on CPU0.** The client traps on CPU0.
+[`ep_call_impl`](../kernel/ipc/ep.c) pairs it with the receiver, donates
+priority and makes the server ready. Trap exit can select the server.
+Its reply trap restores priority and makes the client ready. No IPI is
+needed. See [message delivery](en/developer-guide/ipc.md).
 
-Remote 0 → 1, waiting server
-  CPU0 blocks client → posts wake → CPU1 IPI → enqueue → exit to server
-  CPU1 reply trap → request to CPU0 → complete caller buffer + enqueue
-  CPU0 publishes ACK → CPU1 finishes trap; CPU0 dispatches on exit
+**Remote call, waiting server on CPU1.** CPU0 blocks the client and
+posts a wake. CPU1 handles the IPI, enqueues the server and can select
+it on exit. The server's reply trap forwards a request to CPU0, which
+fills the caller's buffer and enqueues the caller. CPU0 publishes the ACK
+so CPU1 can finish its trap; CPU0 dispatches on its own exit. Compare
+[`wake_local`](../kernel/sched/sched.c) and
+[`ulmk_kern_ipi_from_isr`](../kernel/kernel_main.c).
 
-Revoke / last unmap
-  detach aliases under area lock → record affected CPUs → release lock
-  invalidate remote windows → wait for ACKs → scrub last backing → free bits
-```
+**Revocation or last unmap.** Under the area lock, detach aliases and
+record the CPUs affected. Release the lock. [`mem_settle`](../kernel/mem/mem.c)
+invalidates remote windows and waits for ACKs before the last backing
+block is scrubbed and its bits are freed. See
+[delegation and isolation](en/developer-guide/memory.md).
 
 The ACK of a forwarded blocking syscall means registration has finished,
 not that the userspace operation has returned. A grant can outlive the
@@ -89,6 +119,11 @@ and pop are O(1); a drain scans N−1 sources plus callback work. Neither
 an IPC round trip nor a revoke is guaranteed O(1).
 
 ## Reference and budget
+
+Here UP means a uniprocessor build and SMP a multiprocessor build.
+In the mesh tables, local and remote describe the server relative to the
+caller. The p99 column is the observed 99th percentile of round-trip time.
+Background calls are counts over a foreground batch, not calls per second.
 
 Reference: TC275 Lite, three CPUs, CPU clock 200 MHz, STM0 100 MHz.
 Before changing scheduling, `silicon_smp_ipc` checked all six directed
@@ -138,7 +173,7 @@ dispatch, lock wait or IPI cost individually.
 TC275 Lite, GCC 13.4.1, 200 MHz CPU, 100 MHz STM0. The three captures
 are `tc275-before-heap`, `tc275-heap-ready` and `tc275-ipiq-inline`.
 UP `MMAP/anon256` median went from 19.04 to 18.47 to 16.68 µs. The
-second capture is the pre-SMP reference below. Between the second and
+second capture is the reference before the SMP redesign. Between the second and
 third captures zeroing moved to boot and final release. The map/unmap
 deltas therefore include that change. The user profiles include waiting
 and scheduling; these are not the mesh workload above.
@@ -217,7 +252,8 @@ those builds distinct when assessing the registry lookup cost.
 
 Build `silicon_smp_ipc` alone with `--enable-smp` and the TC275 Lite BSP.
 Capture `ipc_mesh`, all four `ipc_ticks` rows and `SILICON_SMP_IPC: PASS`.
-With `ULMK_HIL_SERIAL` set to the kit's UART, use a new directory per run:
+For the separate [syscall benchmark](../tools/hil/syscall_bench.py), set
+`ULMK_HIL_SERIAL` to the kit's UART and use a new directory per run:
 
 ```sh
 python3 tools/hil/syscall_bench.py ../build/candidate --capture \
@@ -226,9 +262,11 @@ python3 tools/hil/syscall_bench.py ../build/candidate --capture \
 
 Use `tc275-heap-ready/benchmark.json` instead for the pre-IPIQ comparison.
 
-`tests/ipiq_unit` covers full queues, wrap and coalescing. It does not
-establish hardware saturation. `tests/sdk_suite/smp_ipc_mesh` exercises
-the routes on RISC-V SMP2 and SMP4; `smp_mem_shootdown` covers revocation
+[tests/ipiq_unit](../tests/ipiq_unit/) covers full queues, wrap and coalescing.
+It does not establish hardware saturation.
+[smp_ipc_mesh](../tests/sdk_suite/smp_ipc_mesh/root_thread.c) exercises
+the routes on RISC-V SMP2 and SMP4;
+[smp_mem_shootdown](../tests/sdk_suite/smp_mem_shootdown/root_thread.c) covers revocation
 and remote control on CPU1. `silicon_smp_smoke` exercises revocation,
 suspended and killed waiters on both secondaries. Use QEMU for functional coverage,
 never as a timing reference.

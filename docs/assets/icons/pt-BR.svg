@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="472" height="42" viewBox="0 0 472 42" role="img" aria-labelledby="label">
+  <title id="label">Leia esta documentação em Português (Brasil)</title>
+  <rect x="0.5" y="0.5" width="471" height="41" rx="7" fill="#292929" stroke="#aaa"/>
+  <path d="M72 9v24" stroke="#aaa"/>
+  <g fill="white" font-family="DejaVu Sans, sans-serif" font-weight="bold">
+    <text x="36" y="26" text-anchor="middle" font-size="14">PT-BR</text>
+    <text x="86" y="26" font-size="14">Leia esta documentação em Português (Brasil)</text>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+       _           _
+ _   _| |_ __ ___ | | __
+| | | | | '_ ` _ \| |/ /
+| |_| | | | | | | |   <
+ \__,_|_|_| |_| |_|_|\_\
+
+ulmk Microkernel v1.0.0 (ecd2e5a1-dirty)
+
+Architecture      : TriCore
+CPU               : tc27xx
+Board             : tc275_lite
+Execution         : SMP (3 CPUs)
+Memory protection : MPU
+System tick       : 1000 Hz
+Scheduler         : Bitmap RT
+
+ping_pong: round 1
+ping_pong: round 2
+ping_pong: round 3
+ping_pong: round 4

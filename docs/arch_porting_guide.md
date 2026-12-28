@@ -1,544 +1,338 @@
-# ulmk — Architecture Porting Guide
+# Port ulmk to a new architecture
 
-> **Purpose of this document:** everything needed to port the kernel to a new
-> CPU architecture.  Describes which files to create, what each must implement,
-> how to wire the build system and linker script, and how to validate the port
-> with the existing integration test suite.
+[![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](arch_porting_guide.pt-BR.md)
 
----
+[Porting](en/porting/index.md) · [Architecture contract](arch_api_spec.md) · [Build system](build_system_spec.md) · [Linker](linker_spec.md)
 
-## Table of Contents
+First decide whether you need a port. A different UART, memory map, timer
+clock or interrupt route usually needs a **board profile**. A different
+exception return, calling convention or protection mechanism needs work
+in `arch/`. A new protection backend can often share an existing port.
 
-1. [Overview](#1-overview)
-2. [New Architecture Checklist](#2-new-architecture-checklist)
-3. [Directory and File Layout](#3-directory-and-file-layout)
-4. [Step 1 — arch_config.h](#step-1--arch_configh)
-5. [Step 2 — ulmk_arch.h (local copy)](#step-2--ulmk_archh-local-copy)
-6. [Step 3 — startup.S](#step-3--startups)
-7. [Step 4 — vectors.S](#step-4--vectorss)
-8. [Step 5 — arch.c (all ulmk_arch_* functions)](#step-5--archc-all-ulmk_arch_-functions)
-9. [Step 6 — ctx_switch.S](#step-6--ctx_switchs)
-10. [Step 7 — Linker Fragments](#step-7--linker-fragments)
-11. [Step 8 — Toolchain CMake File](#step-8--toolchain-cmake-file)
-12. [Step 9 — Board Directory](#step-9--board-directory)
-13. [Step 10 — Wire CMakeLists.txt](#step-10--wire-cmakeliststxt)
-14. [Step 11 — Validate with Integration Tests](#step-11--validate-with-integration-tests)
-15. [Common Pitfalls](#15-common-pitfalls)
+Start with one CPU, one board and a way to print a character before the
+scheduler runs. Bring up a protected root thread before enabling SMP.
+Each step below names an observable result so that a failed launch can be
+traced to one boundary.
 
----
+## 1. Define the deliverables
 
-## 1. Overview
+Use this as a checklist, not a requirement to split files identically:
 
-The kernel is split into a platform-independent core (`kernel/`) and an arch
-port (`arch/<name>/`).  The two halves communicate through a strict interface:
-
-```
-kernel/ ──calls──► ulmk_arch_*()        declared in arch/<name>/include/ulmk_arch.h
-arch/   ──calls──► ulmk_kernel_*()      declared there too (callbacks from arch to kernel)
-```
-
-Nothing in `kernel/` may reference ISA-specific types, registers, or assembly.
-Nothing in `arch/<name>/` may include kernel internal headers.
-
-The full contract is documented in `docs/arch_api_spec.md`.
-
----
-
-## 2. New Architecture Checklist
-
-```
-[ ] arch/<name>/include/arch_config.h    constants (MPU region count, etc.)
-[ ] arch/<name>/include/ulmk_arch.h        full contract header (types + prototypes)
-[ ] arch/<name>/startup.S                _start: stack, context pool, vectors, .data/.bss
-[ ] arch/<name>/vectors.S                trap + ISR entry stubs
-[ ] arch/<name>/arch.c                   all ulmk_arch_* implementations
-[ ] arch/<name>/ctx_switch.S             ulmk_arch_ctx_switch
-[ ] arch/<name>/linker/prologue.ld.in    OUTPUT_FORMAT, OUTPUT_ARCH, ENTRY
-[ ] arch/<name>/linker/<optional>.ld.in  any arch-specific linker sections
-[ ] cmake/toolchain-<name>-<compiler>.cmake
-[ ] boards/<board>/board.cmake           ULMK_BOARD_CPU, ULMK_BOARD_CFLAGS, ULMK_BOARD_SOURCES
-[ ] boards/<board>/memory.ld             MEMORY block
-[ ] boards/<board>/board_services.c      ulmk_board_init + ulmk_printk_char_out + board_services_init
-[ ] CMakeLists.txt updated               toolchain file default or documented override
-[ ] All 8 integration tests pass
+```text
+arch/<isa>/
+    include/arch_config.h
+    include/ulmk_arch.h
+    include/ulmk_syscall_abi.h
+    startup.S
+    vectors.S or trap.S
+    ctx_switch.S
+    arch.c
+    linker/prologue.ld.in
+    linker/vectors.ld.in       (if needed)
+cmake/toolchain-<isa>-gcc.cmake
+<board>/
+    board.cmake
+    board_config.h
+    dts/board.dts              (resource-aware profile)
+    memory.ld
+    board_init.c
+    board_console.c
+    board_services.c
 ```
 
----
+Read one complete [contract header](../arch/riscv/include/ulmk_arch.h)
+and compare its callers in the [scheduler](../kernel/sched/sched.c).
+The kernel sees `<ulmk_arch.h>`, not ISA instructions. The port sees
+`ulmk_kern_*` callbacks, not private kernel headers. The board supplies
+physical constants. Do not put board addresses in the common scheduler or
+the ISA defaults.
 
-## 3. Directory and File Layout
+## 2. Describe the board and the ABI
 
-```
-arch/
-└── <name>/
-    ├── arch.c               CPU control, MPU, IRQ, syscall/trap entry
-    ├── ctx_switch.S         ulmk_arch_ctx_switch (usually assembly)
-    ├── startup.S            _start
-    ├── vectors.S            trap and ISR handlers
-    ├── linker/
-    │   ├── prologue.ld.in   OUTPUT_FORMAT, OUTPUT_ARCH, ENTRY(_start)
-    │   └── <optional>.ld.in arch-specific sections (register windows, etc.)
-    └── include/
-        ├── ulmk_arch.h        arch contract (must match docs/arch_api_spec.md)
-        └── arch_config.h    arch constants (not referenced by kernel/)
-```
+In `board.cmake`, set `UL_BOARD_ARCH`, `ULMK_BOARD_CPU`, sources, board
+include paths and CPU flags. Use the same ABI in C, assembly, the linker
+driver and SDK consumers. For emulation describe the machine, CPU and extra
+QEMU arguments. See the [virt profile](../boards/qemu_riscv_virt/board.cmake).
 
----
+For a resource-aware board, follow its [device tree](../boards/qemu_riscv_virt/dts/board.dts).
+Name physical ranges with `ulmk,name`. Add a stable `ulmk,id` and `ulmk,kind`
+only to resources intended for delegation. For instance, expose a counter
+without exposing the kernel compare register. The [resource generator](../tools/gen_resources.py)
+produces `ulmk/resources.h`, `resources.c` and `resources.ld`.
+[board.h](../include/ulmk/board.h) supplies `ulmk_board_resource_mask()`.
+If `ULMK_RESOURCE_PROBE_MASK` is nonzero, implement `ulmk_board_ready_resources()`
+to report which probes succeeded.
 
-## Step 1 — arch_config.h
+`board_config.h` defines controller choices, clocks, CPU count and platform
+quirks. [gen_config.py](../tools/gen_config.py) produces `ulmk/platform.h`
+from it and `ulmk/config.h` from build options. Consume the platform header
+in the port's `arch_config.h`. Keep ISA offsets, frame sizes and encoding
+limits there. Do not edit generated files.
 
-Arch-specific constants referenced only by `arch/<name>/` code.  The kernel
-never includes this file.
+For example, the following geometry describes naturally aligned, power-of-two
+windows with an eight-byte minimum; it is not a universal MPU layout:
 
 ```c
-/* arch/<name>/include/arch_config.h */
-#ifndef ULMK_ARCH_CONFIG_H
-#define ULMK_ARCH_CONFIG_H
-
-/* Maximum number of MPU regions per protection domain. */
-#define ULMK_ARCH_MAX_MPU_REGIONS  8
-
-/* Number of protection domains (sets). */
-#define ULMK_ARCH_NUM_PRS          4
-
-/* Stack alignment required by the ABI (bytes). */
-#define ULMK_ARCH_STACK_ALIGN      8
-
-/* Syscall instruction and number register. */
-#define ULMK_ARCH_SYSCALL_INSN     "svc #0"
-#define ULMK_ARCH_SYSCALL_NR_REG   "r7"    /* example for ARM Thumb */
-
-/* ... add whatever your ISA needs ... */
-
-#endif
+#define ULMK_ARCH_REGION_ALIGN	64
+#define ULMK_ARCH_MPU_WIN_POW2	1
+#define ULMK_ARCH_MPU_WIN_MIN	8u
 ```
 
-Keep this file to **ISA invariants only** (control-register addresses, MPU/PMP
-slot layout, ABI constants).  For SoC bases (peripheral MMIO, IRQ controller)
-`#include <ulmk/platform.h>` — the generated snapshot of the board's
-`board_config.h` (`tools/gen_config.py`; see `docs/build_system_spec.md §10`).
-This is how the shipped `arch/tricore` and `arch/riscv` ports resolve
-`ULMK_BOARD_*` symbols.
-
----
-
-## Step 2 — ulmk_arch.h (local copy)
-
-Copy the canonical template from `docs/arch_api_spec.md §3–§12` into
-`arch/<name>/include/ulmk_arch.h` and fill in the types:
+Define `ulmk_arch_ctx_t`, `ulmk_arch_irq_key_t`, `ulmk_spinlock_t` and
+`ulmk_arch_region_t` as specified in the [architecture API](arch_api_spec.md).
+For a stack-based switch the saved handle can be as small as:
 
 ```c
-/* arch/<name>/include/ulmk_arch.h */
-#ifndef ULMK_ARCH_H
-#define ULMK_ARCH_H
-
-#include <stdint.h>
-#include <stddef.h>
-#include <stdbool.h>
-#include <ulmk/microkernel.h>
-#include <arch_config.h>
-
-/* ── Arch types ────────────────────────────────────── */
-
 typedef struct {
-    uint32_t sp;        /* saved stack pointer (example for ARM) */
-    uint32_t pc;        /* (may be implicit via stack frame) */
+	uint32_t sp;
 } ulmk_arch_ctx_t;
-
-typedef uint32_t ulmk_arch_irq_key_t;    /* saved CPSR / DAIF / etc. */
-
-typedef struct {
-    uintptr_t base;
-    size_t    size;
-    uint32_t  perms;
-    uint8_t   type;
-} ulmk_arch_region_t;
-
-#define ULMK_REGION_CODE   0
-#define ULMK_REGION_DATA   1
-#define ULMK_REGION_STACK  2
-#define ULMK_REGION_HEAP   3
-#define ULMK_REGION_PERIPH 4
-#define ULMK_REGION_SHARED 5
-
-/* ── Declarations (copy from arch_api_spec.md) ─────── */
-/* ulmk_arch_cpu_*, ulmk_arch_ctx_*, ulmk_arch_mpu_*, ulmk_arch_irq_* ... */
-
-#endif
 ```
 
-Ensure `ulmk_arch_ctx_t` is the **first field** of `ulmk_thread_t` (this is
-guaranteed by the kernel's `thread.c` as long as the type is defined here).
+That example assumes a 32-bit SP and a complete saved frame elsewhere.
+Keep `ctx` first in the TCB. Record offsets shared with assembly. Define
+`ULMK_SYSCALL_0` through `ULMK_SYSCALL_4` against the [syscall numbers](../include/ulmk/syscall_nr.h);
+describe all changed registers and memory to the compiler. Include the result
+structures expected by the [ABI redirector](../include/ulmk/syscall_abi.h).
 
----
+## 3. Connect the build before writing reset code
 
-## Step 3 — startup.S
-
-`_start` is the CPU reset entry point.  It must:
-
-1. Set up the supervisor stack pointer.
-2. Initialise any hardware-managed context pool (register windows, CSA, etc.).
-3. Program the trap/interrupt vector base register(s).
-4. Set the ISR stack pointer.
-5. Call `ulmk_board_init()`.
-6. Copy `.data` from flash (LMA) to RAM (VMA).
-7. Zero `.bss`.
-8. Call `ulmk_arch_init(ulmk_boot_info_t *info)` — fills `*info`.
-9. Call `ulmk_kern_main(info)` — does not return.
-
-```asm
-/* arch/<name>/startup.S — skeleton */
-    .section .text._start
-    .global  _start
-_start:
-    /* 1. Stack */
-    ldr  sp, =_ulmk_kernel_stack_top
-
-    /* 2. Context pool (arch-specific) */
-    /* ... */
-
-    /* 3+4. Vectors + ISR stack (arch-specific) */
-    /* ... */
-
-    /* 5. Board init */
-    bl   ulmk_board_init
-
-    /* 6. .data copy */
-    /* ldr r0, =_ulmk_kernel_data_load; ldr r1, =_ulmk_kernel_data_start; ... */
-
-    /* 7. .bss zero */
-    /* ldr r0, =_ulmk_kernel_bss_start; ldr r1, =_ulmk_kernel_bss_end; ... */
-
-    /* 8. Arch init */
-    sub  sp, sp, #sizeof_ulmk_boot_info_t
-    mov  r0, sp
-    bl   ulmk_arch_init
-
-    /* 9. Kernel main */
-    bl   ulmk_kern_main
-    /* ulmk_kern_main does not return */
-_hang:
-    b    _hang
-```
-
-The linker symbol names to use for `.data` and `.bss` boundaries are defined in
-`linker/kernel/kernel_data.ld.in`:
-
-```
-_ulmk_kernel_data_load    LMA of .kernel_data (in flash)
-_ulmk_kernel_data_start   VMA start (in RAM)
-_ulmk_kernel_data_end     VMA end
-_ulmk_kernel_bss_start
-_ulmk_kernel_bss_end
-```
-
----
-
-## Step 4 — vectors.S
-
-Provide handlers for:
-
-1. **Trap/fault handler entry** — read fault info, call
-   `ulmk_arch_trap_entry(class, tin)`.
-2. **Syscall entry** — read syscall number and arguments, call
-   `ulmk_arch_syscall_entry()` which calls `ulmk_kern_trap_syscall()`.
-3. **Generic hardware ISR stub** — read interrupt number (SRPN), call
-   `ulmk_kern_irq_dispatch(srpn)` then `ulmk_kern_sched_dispatch(true)`.
-
-Each ISR stub must save the context required by the ABI and restore it before
-returning.  On architectures with hardware-assisted context save (TriCore,
-SPARC), leverage the hardware.  On software-save architectures (ARM Cortex-M),
-push the caller-saved registers manually.
-
----
-
-## Step 5 — arch.c (all ulmk_arch_* functions)
-
-Implement every function declared in `ulmk_arch.h`.  Group them logically:
-
-```c
-/* ── CPU control ─────────────────── */
-ulmk_arch_irq_key_t ulmk_arch_cpu_irq_save(void) { ... }
-void ulmk_arch_cpu_irq_restore(ulmk_arch_irq_key_t key) { ... }
-void ulmk_arch_cpu_irq_enable(void)  { ... }
-void ulmk_arch_cpu_irq_disable(void) { ... }
-void ulmk_arch_cpu_idle(void)  { ... }  /* WAIT/WFI/NOP only — never schedule */
-void ulmk_arch_cpu_halt(void)  { for (;;) {} }
-uint32_t ulmk_arch_cpu_clz(uint32_t v) { return __builtin_clz(v); }
-
-/* ── Context pool ──────────────────── */
-/* ulmk_arch_csa_pool_init (if applicable) */
-
-/* ── Context init / switch ─────────── */
-void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx, ...) { ... }
-void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx)       { ... }
-/* ulmk_arch_ctx_switch is in ctx_switch.S */
-
-/* ── MPU ────────────────────────────── */
-void ulmk_arch_mpu_init(void)      { ... }
-void ulmk_arch_mpu_enable(void)    { ... }
-void ulmk_arch_mpu_disable(void)   { ... }
-void ulmk_arch_mpu_configure(...)  { ... }
-void ulmk_arch_mpu_switch(...)     { ... }
-bool ulmk_arch_mpu_addr_permitted(...) { ... }
-
-/* ── IRQ / interrupt controller ─────── */
-void ulmk_arch_irq_vectors_init(...)    { ... }
-void ulmk_arch_irq_src_configure(...)   { ... }
-void ulmk_arch_irq_src_enable(uint8_t srpn)  { ... }
-void ulmk_arch_irq_src_disable(uint8_t srpn) { ... }
-void ulmk_arch_irq_src_ack(uint8_t srpn)     { ... }
-bool ulmk_arch_irq_src_is_pending(uint8_t srpn) { ... }
-void ulmk_arch_irq_src_trigger(uint8_t srpn) { ... }
-
-/* ── IRQ source map (for ulmk_irq_bind_hw) ── */
-void ulmk_arch_irq_src_register(uint8_t srpn, uint32_t src_reg_addr) { ... }
-
-/* ── Atomics ────────────────────────── */
-uint32_t ulmk_arch_atomic_cas(...)  { ... }
-uint32_t ulmk_arch_atomic_add(...) { ... }
-
-/* ── Boot entry ─────────────────────── */
-void ulmk_arch_init(ulmk_boot_info_t *info) { ... }
-void ulmk_arch_trap_entry(uint8_t class, uint8_t tin) { ... }
-void ulmk_arch_syscall_entry(void) { ... }
-void ulmk_arch_trap_dump(uint8_t class, uint8_t tin) { ... }
-```
-
----
-
-## Step 6 — ctx_switch.S
-
-Implement `ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to)`.
-
-The kernel guarantees that interrupts are disabled when this is called.
-
-**Software-save example (ARM Cortex-M, AAPCS):**
-
-```asm
-    .global ulmk_arch_ctx_switch
-ulmk_arch_ctx_switch:          /* r0 = from, r1 = to */
-    /* Save callee-saved registers on current stack */
-    push  {r4-r11, lr}
-    /* Save SP into from->sp */
-    str   sp, [r0]
-    /* Load SP from to->sp */
-    ldr   sp, [r1]
-    /* Restore callee-saved registers */
-    pop   {r4-r11, pc}       /* pc = saved lr = return address */
-```
-
-**Hardware-save example (TriCore CSA):**
-
-```asm
-    svlcx                    /* save lower context */
-    mfcr  d15, #PCXI
-    st.w  [a4], d15          /* from->pcxi = PCXI */
-    ld.w  d15, [a5]          /* d15 = to->pcxi */
-    dsync
-    mtcr  #PCXI, d15
-    isync
-    rslcx
-    rfe
-```
-
----
-
-## Step 7 — Linker Fragments
-
-### Mandatory: prologue.ld.in
-
-```ld
-/* arch/<name>/linker/prologue.ld.in */
-OUTPUT_FORMAT("elf32-<name>")
-OUTPUT_ARCH(<name>)
-ENTRY(_start)
-```
-
-### Optional arch sections
-
-Add extra `.ld.in` fragments for any arch-specific sections (register-window
-spill area, hardware interrupt stack, etc.).  Register them in `generate_ld.py`
-under the appropriate `HAVE_*` flag, following the pattern of
-`arch/tricore/linker/csa_pool.ld.in`.
-
-### memory.ld symbols required by the kernel
-
-The chip's `memory.ld` must define (in addition to the MEMORY block):
-
-```ld
-ULMK_MPU_ALIGN         = 64;     /* byte alignment for MPU boundaries */
-ULMK_KERNEL_STACK_SIZE = 4096;
-ULMK_ISR_STACK_SIZE    = 2048;
-```
-
-TriCore-only extras: `ULMK_CSA_POOL_SIZE`, `HAVE_CSA`, `HAVE_SMALL_DATA`,
-`HAVE_BMHD`.
-
----
-
-## Step 8 — Toolchain CMake File
+[Board resolution](../cmake/board_resolve.cmake) reads the profile.
+Register the ISA and toolchain in [arch.cmake](../cmake/arch.cmake);
+an explicit toolchain alone does not bypass the supported-ISA check.
+Use the actual compiler triple. This excerpt follows the
+[RV32 toolchain](../cmake/toolchain-riscv-gcc.cmake):
 
 ```cmake
-# cmake/toolchain-<name>-<compiler>.cmake
+include("${CMAKE_CURRENT_LIST_DIR}/board_resolve.cmake")
 set(CMAKE_SYSTEM_NAME Generic)
-set(CMAKE_SYSTEM_PROCESSOR <name>)
-
-set(TRIPLE "<arch>-elf")
-find_program(CMAKE_C_COMPILER   "${TRIPLE}-gcc"    REQUIRED)
-find_program(CMAKE_ASM_COMPILER "${TRIPLE}-gcc"    REQUIRED)
-find_program(CMAKE_OBJCOPY      "${TRIPLE}-objcopy" REQUIRED)
-find_program(CMAKE_SIZE         "${TRIPLE}-size"    REQUIRED)
-
-set(CMAKE_C_FLAGS_INIT   "-ffunction-sections -fdata-sections -ffreestanding -DULMK_KERNEL_BUILD")
-set(CMAKE_ASM_FLAGS_INIT "")
+set(CMAKE_SYSTEM_PROCESSOR riscv32)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(triple "riscv-none-elf")
+find_program(CMAKE_C_COMPILER "${triple}-gcc" REQUIRED)
+find_program(CMAKE_ASM_COMPILER "${triple}-gcc" REQUIRED)
+find_program(CMAKE_OBJCOPY "${triple}-objcopy" REQUIRED)
+find_program(CMAKE_SIZE "${triple}-size" REQUIRED)
+set(CMAKE_C_FLAGS_INIT "-ffreestanding -fno-builtin")
+set(CMAKE_ASM_FLAGS_INIT "-ffreestanding")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-nostartfiles -Wl,--gc-sections")
-
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 ```
 
-Add any arch-specific flags (e.g., `-mcpu=`, `-mthumb`, `-mfloat-abi=`) that
-apply to all builds for this ISA.  Board-specific flags go in `board.cmake`.
+In [arch_sources.cmake](../cmake/arch_sources.cmake), put mechanisms in
+`ULMK_ARCH_KERNEL_SOURCES` and reset/board-side objects in
+`ULMK_ARCH_EXE_SOURCES`. Check both [demo and SDK targets](../CMakeLists.txt):
+the SDK packages kernel and board archives separately. Make required hooks
+strong; use a build-selected stub for an empty board hook. Gate optional
+hooks by configuration. A weak reference may fail to extract an archive member.
 
----
+**Checkpoint:** a clean configure selects the right compiler, port headers,
+protection backend and board for both archives. Reject unsupported combinations
+in [config.cmake](../cmake/config.cmake).
 
-## Step 9 — Board Directory
+## 4. Make the linker agree with reset
 
-Even for QEMU bring-up, create a minimal board directory:
+Keep generic sections in [linker/kernel](../linker/kernel/), ISA fragments
+under `arch/<isa>/linker/` and physical banks in the board. With DTS,
+`resources.ld` supplies `MEMORY`; legacy boards supply it in `memory.ld`.
+Provide `KERNEL_FLASH`, `KERNEL_RAM`, `SHARED_RAM` and `PERIPH` plus any
+boot-header alias required by the chip. These example settings are from
+[virt](../boards/qemu_riscv_virt/memory.ld):
 
-```
-boards/<board>/
-├── board.cmake
-├── board_config.h    ← SoC MMIO bases, IRQ ctrl, platform quirks
-├── memory.ld
-├── board_console.c    ← ulmk_printk_char_out (semihosting, UART, or MMIO)
-└── board_services.c   ← ulmk_board_init + board_services_init
-```
-
-`board_config.h` is snapshotted by `tools/gen_config.py` into
-`generated/ulmk/platform.h`, which `arch/<isa>/arch_config.h` includes.
-`arch_config.h` itself holds only ISA invariants (CSFR addresses, CSA layout,
-standard IRQ-controller offsets).  Board sources still include their own
-`board_config.h` directly via `${ULMK_CHIP_DIR}`.  A future DTS pipeline
-generates `platform.h` directly, replacing the snapshot step.
-
-See `boards/board_config.h.template` for required symbols per architecture.
-
----
-
-## Step 10 — Wire CMakeLists.txt
-
-Update the top-level `CMakeLists.txt` to accept the new toolchain:
-
-```cmake
-# Option A: document the command line (no change needed)
-#   cmake -B build \
-#       -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-<name>-gcc.cmake \
-#       -DULMK_CHIP_DIR=boards/<board>
-
-# Option B: make it the default for the arch
-if(NOT CMAKE_TOOLCHAIN_FILE)
-    set(CMAKE_TOOLCHAIN_FILE
-        "${CMAKE_SOURCE_DIR}/cmake/toolchain-<name>-gcc.cmake"
-        CACHE FILEPATH "" FORCE)
-endif()
+```ld
+ULMK_KERNEL_STACK_SIZE = 0x1000;
+ULMK_ISR_STACK_SIZE    = 0x0800;
+ULMK_MPU_ALIGN         = 64;
+HAVE_CSA               = 0;
+HAVE_SMALL_DATA        = 0;
+HAVE_BMHD              = 0;
 ```
 
-If the new arch has no hardware-managed context pool (i.e., no TriCore CSA),
-set `HAVE_CSA = 0` in `memory.ld` and ensure `generate_ld.py` skips
-`csa_pool.ld.in`.  Do the same for `HAVE_SMALL_DATA` and `HAVE_BMHD`.
+Use the linker's real format and architecture in `prologue.ld.in`.
+`ENTRY` names the entry point; `EXTERN` forces archive extraction:
 
----
+```ld
+OUTPUT_FORMAT("elf32-littleriscv")
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+EXTERN(_start)
+```
 
-## Step 11 — Validate with Integration Tests
+[generate_ld.py](../cmake/generate_ld.py) prefers board vector fragments,
+then architecture fragments, then common defaults. Use `KEEP` for reset and
+vectors. Verify actual reset fetches, not just ELF entry: [Cortex-M](../arch/arm/linker/vectors.ld.in)
+needs initial MSP and PC in the vector table first; [RV32](../arch/riscv/linker/vectors.ld.in)
+places startup first. Register extra sections only when needed, as for
+[CSA pools](../arch/tricore/linker/csa_pool.ld.in), `ULMK_CSA_POOL_SIZE`,
+secondary pools and small data. `HAVE_BMHD` selects a chip boot header.
 
-The integration tests in `tests/` are standalone Makefiles that compile the
-full kernel with their own source list.  To run them for the new arch:
+**Checkpoint:** inspect the generated script and link map. Check stack
+alignment, vector spacing, load versus run addresses and region boundaries.
+The user entry trampoline must be executable without kernel privileges.
 
-1. Update each test Makefile's compile command to use the new toolchain and
-   board sources.  Look for the pattern:
+## 5. Reach the common boot path
 
-   ```makefile
-   CC := tricore-elf-gcc
-   ARCH_SRCS := \
-       ../../arch/tricore/startup.S \
-       ../../arch/tricore/arch.c \
-       ../../arch/tricore/ctx_switch.S \
-       ../../arch/tricore/vectors.S
-   BOARD_SRCS := ../../boards/qemu_tc3xx/qemu_console.c
-   ```
+Mask interrupts, set an ABI-aligned kernel SP and prepare only the resources
+needed to execute C. Transfer control to `ulmk_kern_start`. For example, this
+is the primary path of [RV32 reset](../arch/riscv/startup.S), with secondary
+selection omitted:
 
-   Replace `tricore` with `<name>` and the board sources with your board.
+```asm
+csrci   mstatus, 0x8
+la      sp, _ulmk_kernel_stack_top
+andi    sp, sp, -16
+j       ulmk_kern_start
+```
 
-2. Run each test and verify it prints `PASS`:
+On [TriCore](../arch/tricore/startup.S), build the free CSA chain before
+any `CALL` and load the small-data anchors. On [Cortex-M](../arch/arm/startup.S),
+install VTOR and prepare the selected FP ABI. These are CPU prerequisites,
+not reasons to duplicate the C runtime.
 
-   ```bash
-   cd tests/boot && make gen_config && make && make run
-   cd tests/ctx_switch && make gen_config && make && make run
-   # ... all 8 tests
-   ```
+[ulmk_kern_start](../kernel/init/init.c) calls `ulmk_board_init()` **first**.
+Use raw hardware and constants only; no initialized RAM, assumed-zero BSS,
+kernel calls or interrupt enable. Return to common code, which performs:
 
-3. All 8 tests must pass before the port is considered complete.
+| Operation | Linker symbols |
+|---|---|
+| Copy kernel data | `__ulmk_kernel_data_load` into `[_ulmk_kernel_data_start, _ulmk_kernel_data_end)` |
+| Clear kernel BSS | `[_ulmk_kernel_bss_start, _ulmk_kernel_bss_end)` |
+| Copy user data | `__ulmk_user_data_load` into `[_ulmk_user_data_start, _ulmk_user_data_end)` |
+| Clear user BSS and padding | `[_ulmk_user_data_end, _ulmk_user_pool_start)` |
 
----
+Only then does `ulmk_arch_init(info)` install local state and return. Common
+startup finalizes board resources and calls `ulmk_kern_main(info)`.
+Provide `ulmk_printk_char_out()` for early diagnostics. Start userspace
+services separately from `ulmk_root_thread()`, never from the reset hook.
 
-## 15. Common Pitfalls
+**Checkpoint:** the [boot BSS case](../tests/sdk_suite/boot_bss/) should see
+initialized and cleared data. If no character appears, check reset placement,
+stack, early hooks and the actual console symbol before debugging IPC.
 
-### Context switch
+## 6. Launch and resume a thread
 
-- **`ulmk_arch_ctx_t` must be the first field of `ulmk_thread_t`.**  The assembly
-  switch path loads the `from` pointer and writes at offset 0.  If it is not
-  first, the saved state corrupts another TCB field.
-- **Interrupts must be disabled** during `ulmk_arch_ctx_switch`.  The kernel
-  ensures this, but the asm must not re-enable them.
-- On software-save architectures, ensure the **full callee-save set** is
-  pushed/popped.  A missing register will appear as a spurious corruption bug
-  that surfaces only under certain call depth combinations.
+Implement CPU masking, nested save/restore, idle, halt, CPU ID and CLZ.
+Fabricate a context for `ulmk_user_thread_entry(entry, arg)` at the requested
+privilege. It exits if the entry returns. First launch saves into a real
+startup context; it need not pass `NULL`. Reclaim only inactive contexts.
 
-### ISR stack
+For a software switch, preserve the full callee-save set and return address,
+store the old SP, load the new SP and unwind the incoming frame. An
+asynchronous trap must also preserve interrupted scratch registers.
 
-- The ISR stack must be initialised before enabling interrupts.
-- Its size must be sufficient for the deepest nested ISR path.
-- On architectures where interrupts automatically switch to a dedicated stack
-  (TriCore `PSW.IS`, ARM `MSP`), verify the switch happens correctly on first
-  IRQ entry.
+- [ARM example](../arch/arm/ctx_switch.S): `push {r4-r11, lr}` is only the
+  beginning. Preserve PSP, CONTROL, PRIMASK and optional FP state on the
+  thread's private MSP. First launch needs Handler mode.
+- [TriCore example](../arch/tricore/ctx_switch.S): `svlcx` completes the
+  saved context. Exchange PCXI with `dsync` before `mtcr` and `isync`
+  afterwards. Clear live CDC before `rslcx` and `rfe`.
 
-### Preemption and IRQ dispatch
+**Checkpoint:** switch away and back at several call depths. If only optimized
+builds fail, compare saved offsets, compiler clobbers and stack alignment.
+Budget each stack for the deepest handler call chain, including idle under IPI.
 
-- Generic ISR stubs must call `ulmk_kern_irq_dispatch()` then
-  `ulmk_kern_sched_dispatch(true)` **before** restoring context when a
-  notification wakeup may have readied a higher-priority thread.
-- Implement `ulmk_arch_tick_init` / `tick_ack` and call `ulmk_kern_timer_tick`
-  from the tick ISR.  Prefer a free-running compare (STM / CLINT / SysTick)
-  over busy-wait sleep.
-- Prefer one compare per CPU when the SoC exposes it (TriCore STM0/1/2).  Only
-  if that is impossible should a port pin the wheel to one tick owner and wake
-  remotes with IPI.  Idle must never run the scheduler or poll a soft mailbox.
-- SMP ports need coherent kernel RAM and lock-free aligned 32-bit loads and
-  stores with acquire/release ordering. Order RAM writes before the IPI
-  register write. Clear the source before draining, and implement a real
-  `ulmk_arch_ipi_pulse_self()` for work left after the drain budget.
-  See [SMP ownership](smp_spec.md).
-- Timer clock constants (e.g. STM Hz) belong in `board_config.h`, not kernel
-  `config.cmake`.
+## 7. Route traps, interrupts and time
 
-### Linker script
+Install vectors and exception stacks before accepting IRQs. Keep local IRQs
+masked through the kernel path. Capture arguments before the first C prologue
+can overwrite them. A syscall gateway has this essential ordering:
 
-- The `.startup` section must be the **first section in KERNEL_FLASH** so that
-  the reset address lands on `_start`.  On QEMU targets, QEMU loads to the
-  reset address, not the ELF entry point field.
-- If the arch uses a small-data ABI, ensure the GP/SDA register is set in
-  `startup.S` before any C function is called.
+```c
+ret = ulmk_kern_trap_syscall(nr, args);
+ulmk_kern_sched_dispatch(false);
+ret = ulmk_kern_syscall_ret_resolve(ret);
+```
 
-### Atomic operations
+Write `ret` into the resumed caller's frame and restore its protection.
+Check the return PC: a syscall must continue after the instruction; a
+resolved memory fault must retry it.
 
-- Never use `__sync_*` builtins without verifying they compile to lock-free
-  instructions on the target.  On single-core embedded systems a
-  disable-IRQ + load + store + enable-IRQ sequence is acceptable, but it must
-  truly be interrupt-safe.
+For device IRQs, implement configure/register, mask/unmask, ACK, pending
+query and test trigger as supported. Call `ulmk_kern_irq_dispatch(srpn)`,
+complete controller work, then `ulmk_kern_sched_dispatch(true)`. A server
+clears the device condition before `ulmk_irq_ack()`. Use one IRQ level.
+If a switch requires assembly, stage it for the current epilogue.
 
-### `ulmk_printk_char_out`
+Implement `ulmk_arch_tick_init()` and `ulmk_arch_tick_ack()` using the
+board's clock. Start the primary tick with `ulmk_tick_start()`. A full
+`ulmk_kern_timer_tick()` already acknowledges and dispatches. For a batch
+use hardware ACK and `ulmk_kern_timer_pulse()` followed by one common exit.
+Never poll for elapsed time or ask idle to run the scheduler.
 
-- Must be callable before the scheduler starts (before `ulmk_arch_init` returns).
-  Do not depend on initialised globals or kernel objects.
+**Checkpoint:** [preemption](../tests/sdk_suite/preempt/) and
+[notification timeouts](../tests/sdk_suite/notif_timeout/) must work even when
+the interrupted thread does not yield. Check the restored interrupt mask,
+timer rearm and exit dispatch if time stops.
+
+## 8. Protect the incoming thread
+
+Encode static user text and RAM exactly. Pin the stack unless already
+covered. Keep MMIO out of the static user map. On an owner change discard
+dynamic windows. For a user protection fault, extract address and access,
+call `ulmk_kern_mem_fault()` and retry only on success. An already live or
+unrepresentable window is not success. Route isolated faults to
+`ulmk_kern_trap_recoverable()` and fatal ones to `ulmk_kern_trap_panic()`.
+
+**Checkpoint:** exercise [more areas than slots](../tests/sdk_suite/mem_many_areas/),
+[revocation](../tests/sdk_suite/mem_revoke/) and [fault policy](../tests/sdk_suite/fault_policy/).
+If the hardware lacks a fault address, document any reduced guarantees as in
+the [TriCore QEMU profile](../arch/tricore/quirks/qemu/TRAP_LIMITATIONS.md).
+
+## 9. Add SMP only after UP works
+
+Provide coherent kernel RAM, aligned lock-free 32-bit publication, real
+cross-CPU spinlocks and an interrupt that wakes each target. A local IRQ
+mask cannot serialize another CPU. CAS and add must return the old word.
+Inspect generated instructions before trusting compiler atomics.
+
+Park secondary CPUs on private stacks. Release them only after shared
+startup; enter `ulmk_kern_secondary_main()` for local initialization.
+Publish `current` before ready. Preserve fixed affinity and pending wakes.
+Only CPU0 advances software timeouts, even with a timer on every CPU.
+
+Publish queue entries with release, order RAM before the IPI write, clear
+the source before consuming with acquire and implement a real self-pulse
+for remaining work. Follow [SMP ownership](smp_spec.md) and test
+[remote revocation](../tests/sdk_suite/smp_mem_shootdown/) as well as wakeups.
+
+## 10. Validate the shipped interface
+
+Add the compiler, QEMU invocation and board selection to
+[dev.py](../tools/dev.py) and [sdk_case.mk](../tests/sdk_suite/sdk_case.mk).
+Check [SDK packaging](../tools/sdk_build.sh), cache keys for incompatible
+options and any [white-box architecture rules](../tests/arch/). SDK cases
+link the distributed archives; do not duplicate kernel source lists in each
+case. White-box `integ` uses `gen_config`; the SDK generates its own headers.
+
+Run from the repository root through the development container wrapper.
+This example uses a supported UP board; substitute the new profile once
+the runner recognizes it:
+
+```bash
+BOARD=boards/qemu_riscv_virt
+python3 tools/dev.py tests unit --board "$BOARD"
+python3 tools/dev.py tests e2e --board "$BOARD"
+python3 tools/dev.py build --board "$BOARD" --clean --no-components --component hello_world
+python3 tools/dev.py build qemu --board "$BOARD"
+python3 tools/dev.py build --board "$BOARD" --clean --no-components --component ping_pong
+timeout --kill-after=5 25 python3 tools/dev.py build qemu --board "$BOARD"
+```
+
+Require a greeting and clean simulator exit for `hello_world`. `ping_pong`
+needs the sibling `ulmk_apps`; it runs continuously, so require
+`ping_pong: round` before the timeout. Build them separately: each owns the
+root thread. Repeat on `qemu_tc3xx`, `qemu_riscv_virt`, `qemu_mps2_an500`
+and `qemu_mps2_an505`. Check individual skips as well as the final result.
+
+Keep architecture-specific checks separate:
+
+```bash
+python3 tools/dev.py tests integ --test sdk_suite/arch_whitebox/ctx_early_tricore
+python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt --include-smp
+python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt_smp4 --include-smp4
+```
+
+These SMP jobs are RV32-only. See the [RV32 walkthrough](arch/riscv_implementation.md)
+for Sv32 and the distinction between simulation and hardware. Record which
+board, ABI, protection backend and CPU count each result actually covers.

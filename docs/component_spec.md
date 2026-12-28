@@ -1,139 +1,60 @@
-# ulmk — Component System Specification
+# Components: packaging an application or service
 
-**Version:** 0.3
-**Status:** Implemented — reflects the component system as of the `cmake/component_api.cmake` introduction.
+[![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](component_spec.pt-BR.md)
 
-> **Purpose of this document:** design rationale and rules for the component
-> system: directory layout, CMake API (`ulmk_component_register`), ROOT_THREAD
-> invariant, service pattern (IPC as implementation detail), and the
-> `board_console` reference service.  For a step-by-step application walkthrough
-> see `docs/application_development_guide.md`.
+A component is a selectable unit of userspace code. Enabling it builds a static
+library. It does **not** create a thread, start a service or grant access to
+hardware. The root thread decides what runs, in which order and with which
+capabilities.
 
----
+[Reference index](en/reference/index.md) · [Application guide](application_development_guide.md) ·
+[Build system](build_system_spec.md) · [Linker](linker_spec.md)
 
-## Table of Contents
+## 1. Choose a starting point
 
-1. [Design Philosophy](#1-design-philosophy)
-2. [Component Directory Structure](#2-component-directory-structure)
-3. [CMake Registration API](#3-cmake-registration-api)
-4. [Discovery and Scan Rules](#4-discovery-and-scan-rules)
-5. [Build Flow](#5-build-flow)
-6. [Linker Fragment Contract](#6-linker-fragment-contract)
-7. [Root Thread Ownership and Component Init](#7-root-thread-ownership-and-component-init)
-8. [Component Service Pattern — IPC as Implementation Detail](#8-component-service-pattern--ipc-as-implementation-detail)
-9. [hello_world Component Design](#9-hello_world-component-design)
-10. [ping_pong Component Design](#10-ping_pong-component-design)
-11. [board_console — Board Source Service](#11-board_console--board-source-service)
-12. [Open Questions](#12-open-questions)
-
----
-
-## 1. Design Philosophy
-
-A **component** is an independently-developed, reusable unit of userspace code that runs inside the microkernel image alongside other components. It is the primary packaging unit for drivers, services, and applications built on top of the microkernel.
-
-Key principles:
-
-- **One image, N components.** The microkernel produces a single ELF. All components are compiled and linked into that ELF. Isolation is enforced at runtime by the MPU, not by separate binaries.
-- **Components are opt-in.** Every component declares `ENABLED OFF` in its CMake
-  manifest (default). Enable them at configure time via `python3 tools/dev.py
-  components enable` or `dev.py build --component`. Disabled components contribute
-  zero code to the image.
-- **Only one root thread.** The kernel creates exactly one initial userspace context. Exactly one component provides the `ulmk_root_thread()` function. That component is responsible for starting all other components' service threads by calling their public init functions in order.
-- **Kernel knows nothing about components.** Component names, endpoints, and initialisation order are purely userspace policy. The kernel only sees threads, endpoints, and memory mappings.
-- **IPC is an implementation detail.** Components expose C functions in their public headers, not endpoint handles. Callers never touch IPC directly; the component's client-side library encapsulates it.
-- **Board services are board sources, not components.** Hardware-dependent services (console, clocks, etc.) live in `boards/<board>/` and follow the same public C API convention.
-
----
-
-## 2. Component Directory Structure
-
-```
-my_component/
-├── CMakeLists.txt          # component descriptor; calls ulmk_component_register()
-├── include/
-│   └── my_component.h      # public C API (init function + service calls)
-├── src/
-│   ├── server.c            # service thread entry point + IPC recv loop
-│   └── client.c            # client-side wrappers that call into the service via IPC
-└── linker.ld.in            # (optional) domain memory fragment
-```
-
-### Rules
-
-- The `CMakeLists.txt` **must** contain exactly one `ulmk_component_register()` call.
-- `include/` is added to the global include path so other enabled components can include it.
-- Sources listed in `SOURCES` are compiled with `-DUL_COMPONENT_NAME=<name>` defined.
-- `linker.ld.in` is optional. If present and the component is enabled, it is appended to the generated linker script after all kernel sections.
-- Every component's public header **must** export an `<name>_init()` function. The root thread calls this explicitly. The component is responsible for preventing double-init.
-
----
-
-## 3. CMake Registration API
-
-### `ulmk_component_register`
-
-Declared in `cmake/component_api.cmake`, auto-included by the top-level build.
-
-```cmake
-ulmk_component_register(
-    NAME          <string>        # unique component identifier
-    ENABLED       <ON|OFF>        # if OFF, component contributes nothing to the build
-    SOURCES       <files…>        # C/ASM sources relative to the component's directory
-    INCLUDE_DIRS  <dirs…>         # added to global include path (all other components see these)
-    REQUIRES      <names…>        # declared dependencies on other component names
-    ROOT_THREAD                   # flag: this component provides ulmk_root_thread()
-    LINKER_FRAGMENT <file>        # optional .ld.in fragment; appended to generated linker script
-)
-```
-
-### Field semantics
-
-| Field | Required | Notes |
+| Need | Example | Who starts it? |
 |---|---|---|
-| `NAME` | yes | Identifier used in `REQUIRES` and `-DUL_COMPONENT_NAME=<name>` |
-| `ENABLED` | yes | Manifest default (`OFF` in repo). Overridden by `ULMK_COMP_<name>_ENABLED` cache var (`dev.py build`) |
-| `SOURCES` | yes | Paths relative to the component directory |
-| `INCLUDE_DIRS` | no | `PUBLIC` on `ulmk_comp_<name>`; propagated to `REQUIRES` dependents |
-| `REQUIRES` | no | Dependency on another component name; see enforcement rules below |
-| `ROOT_THREAD` | no (flag) | Marks the component providing `ulmk_root_thread()`; exactly one must be ENABLED |
-| `LINKER_FRAGMENT` | no | Appended verbatim after kernel linker sections |
+| A complete application | [hello_world](../components/hello_world/CMakeLists.txt) | The kernel starts the application's `ROOT_THREAD`. |
+| Reusable userspace infrastructure | [ulmk_device_manager](../components/ulmk_device_manager/CMakeLists.txt) | The application calls the [manager API](../components/ulmk_device_manager/include/ulmk_device.h). |
+| A board-specific service | [TC3xx console](../boards/qemu_tc3xx/board_console.c) | The root calls `board_services_init(info)`. The BSP supplies the service as a board source. |
+| A demo tied to a kit | `<board>/components/<name>/` | Select the board and the demo's root component. |
 
-### Dependency enforcement
-
-| Scenario | Result |
-|---|---|
-| Component DISABLED, no one requires it | Silently excluded — no error |
-| Component A (ENABLED) requires component B (DISABLED) | Configure-time `FATAL_ERROR` in `ulmk_components_finalize()` with `dev.py` hint |
-| Component A (DISABLED) requires component B (ENABLED) | No error — A is not built |
-| Caller references `<dep>_init()` but dep DISABLED | Link error (`undefined reference`) as secondary guard |
-
-### Runtime enable (`dev.py components`)
-
-Components default to **OFF** in every `CMakeLists.txt`. The developer enables
-them explicitly:
+Run one application in isolation:
 
 ```bash
-python3 tools/dev.py components list
-python3 tools/dev.py components enable hello_world
-python3 tools/dev.py build --board boards/qemu_riscv_virt
+python3 tools/dev.py components list --board boards/qemu_riscv_virt
+python3 tools/dev.py build --board boards/qemu_riscv_virt \
+    --clean --no-components --component hello_world
 python3 tools/dev.py build qemu --board boards/qemu_riscv_virt
 ```
 
-Selection is stored in `.ulmk/components.conf` (gitignored). One-shot overrides:
+The [hello root](../components/hello_world/src/root_thread.c) starts board
+services, then calls `hello_world_init(info)`. The [worker](../components/hello_world/src/hello_world.c)
+runs at `ULMK_PRIV_USER`, priority 10, with a 2048-byte stack. It prints via
+`board_console_puts()`, signals completion and exits. With `ULMK_CONFIG_SIM_EXIT`,
+the root waits for completion and stops the simulator with status 0.
+
+If the sibling `ulmk_apps` repository is present, `ping_pong` supplies its
+own root. It calls `ping_pong_init(info)` after board setup and demonstrates
+periodic synchronous IPC. Expect repeated `ping_pong: round` output; stop it
+manually. Build a separate ELF:
 
 ```bash
-python3 tools/dev.py build --no-components --component hello_world
-python3 tools/dev.py build --no-components --component ping_pong
-python3 tools/dev.py build --no-components   # kernel-only; uses root_thread stub
+python3 tools/dev.py build --clean --no-components --component ping_pong
+python3 tools/dev.py build qemu
 ```
 
-CMake receives `-DULMK_COMP_<name>_ENABLED=ON|OFF` for every discovered component.
+`build qemu` can reuse the previous ELF. Run `build` first after changing
+sources, board options or component selection.
 
-### Example
+## 2. Register a package
+
+Put a `CMakeLists.txt` in the package directory. Keep the public C interface
+in `include/`, implementations in `src/` and any shared private declarations
+in a private header. The built-in demo's [manifest](../components/hello_world/CMakeLists.txt)
+is a complete example:
 
 ```cmake
-# components/hello_world/CMakeLists.txt
 ulmk_component_register(
     NAME         hello_world
     ENABLED      OFF
@@ -145,473 +66,133 @@ ulmk_component_register(
 )
 ```
 
----
+For a reusable library, omit `ROOT_THREAD` and the root source. An application
+using the device manager can add `REQUIRES ulmk_device_manager` on its own
+line before `ROOT_THREAD`. Use literal names and one registration per leaf
+so the frontend can read the manifest without evaluating CMake.
 
-## 4. Discovery and Scan Rules
-
-The build system scans the following locations **in order**:
-
-```
-1. ${CMAKE_SOURCE_DIR}/components/     built-in kernel components (this repo)
-2. ${CMAKE_SOURCE_DIR}/../ulmk_apps/   sibling app directory (fixed name, not configurable)
-3. ${ULMK_CHIP_DIR}/                     board directory (existing board.cmake policy, unchanged)
-```
-
-### Fixed sibling name
-
-The sibling directory is always `ulmk_apps` — this is not a CMake variable. The build silently skips the sibling scan if the directory does not exist.
-
-### Scan algorithm
-
-For each scan root (1 and 2 above; the board dir is handled separately via `board.cmake`):
-
-1. Enumerate immediate subdirectories (non-recursive at this level).
-2. If a subdirectory contains a `CMakeLists.txt`, call `add_subdirectory()` on it.
-3. That `CMakeLists.txt` either calls `ulmk_component_register()` once, **or**
-   acts as an aggregator that `add_subdirectory()`s child packages which each
-   register (e.g. `ulmk_apps/silicon/CMakeLists.txt` → `silicon_*`).
-4. `ENABLED OFF` → component known but contributes nothing.
-5. `ENABLED ON` → sources, include dirs, and optional linker fragment accumulated.
-
-Kernel/board scans stay shallow; nesting is an apps-package concern.
-
-### Board directory
-
-`${ULMK_CHIP_DIR}/` is **not** component-scanned. Board sources are compiled unconditionally via `board.cmake`. Board services expose their C API through headers in the board include path; no scan step is needed.
-
----
-
-## 5. Build Flow
-
-### CMake configure
-
-```
-scan kernel/components/     → ulmk_component_register() calls
-scan ../ulmk_apps/          → ulmk_component_register() calls  (if directory exists)
-include ${ULMK_CHIP_DIR}/board.cmake  → board sources + flags (unchanged)
-
-validate (ulmk_components_finalize):
-  • at most one ENABLED component has ROOT_THREAD
-  • all REQUIRES of ENABLED components are themselves ENABLED
-  • inter-component target_link_libraries for REQUIRES deps
-
-if no ENABLED component has ROOT_THREAD:
-  link stub/root_thread_stub.c (minimal ulmk_root_thread → ulmk_thread_exit)
-
-accumulate from ENABLED components:
-  • each → static library ulmk_comp_<name>
-  • include dirs → PUBLIC on that library
-  • domain_data.ld.in snippet via ulmk_add_domain()
-```
-
-### CMake build
-
-```
-compile: kernel sources + board sources + all enabled component sources
-link:    ulipe.elf  -T generated.ld
-```
-
-### dev.py as CMake frontend
-
-`dev.py build` invokes CMake configure + Ninja inside the container. It passes
-`-DULMK_COMP_<name>_ENABLED=…` for every discovered component (from
-`.ulmk/components.conf` and/or `--component` flags). See `tools/dev.py components
---help`.
-
-```
-dev.py build             → cmake configure (QEMU board) + cmake build
-dev.py build --clean     → rm -rf build/ + cmake configure + cmake build
-dev.py run               → build (if stale) + qemu-system-tricore
-dev.py build --board /p  → cmake configure with ULMK_CHIP_DIR=/p + build
-```
-
-### What changes vs. today
-
-| Today | With components |
+| Argument | Contract in [component_api.cmake](../cmake/component_api.cmake) |
 |---|---|
-| `../ulmk_apps` is a single CMakeLists.txt | Multiple component subdirs, each with its own descriptor |
-| Root thread stub always linked | Root thread comes from the `ROOT_THREAD` component |
-| No per-component include paths | Each component exposes `include/` globally |
-| No per-component linker fragments | Optional `linker.ld.in` per component |
-| dev.py maintains its own source list | dev.py delegates entirely to CMake |
+| `NAME` | Required. Choose a unique identifier suitable for a C macro, CMake target and linker symbol. |
+| `ENABLED` | Required. `ON` or `OFF` initializes `ULMK_COMP_<name>_ENABLED` if unset. In-tree manifests default to `OFF`. |
+| `SOURCES` | Supply the library's source files relative to the package directory. |
+| `INCLUDE_DIRS` | Relative public include directories on `ulmk_comp_<name>`, not global search paths. |
+| `REQUIRES` | Names of other components. Finalization adds private link dependencies, making their public headers available to this target. |
+| `ROOT_THREAD` | Flag identifying the provider of `void ulmk_root_thread(const ulmk_boot_info_t *info)`. |
+| `LINKER_FRAGMENT` | Accepted and logged only. The generator does not append this file. |
 
----
+## 3. Understand discovery and selection
 
-## 6. Linker Fragment Contract
+[CMake](../CMakeLists.txt) visits immediate children with `CMakeLists.txt` in
+`components/`, then `<board>/components/`, then the optional `../ulmk_apps/`.
+An aggregator such as `ulmk_apps/silicon/` adds its own subdirectories.
+Board sources in `ULMK_BOARD_SOURCES` are independent of this scan.
 
-If a component declares `LINKER_FRAGMENT`, the `.ld.in` file is appended to the generated linker script after all kernel sections.
+[dev.py](../tools/dev.py) reads manifests as text. For in-tree and sibling
+packages it also looks one level below an aggregator; for board packages
+keep the registration directly under `<board>/components/<name>/`.
 
-### Allowed
+| Selection | Effect on a firmware build |
+|---|---|
+| `python3 tools/dev.py components status` | Compare manifest defaults and saved choices. Add `--board PATH` for board-local names. |
+| `python3 tools/dev.py components enable hello_world` | Save the name in `.ulmk/components.conf` for later builds. |
+| `python3 tools/dev.py components disable hello_world` | Remove the saved choice. A dependent can still pull it in. |
+| `build --component NAME` | Add a name for one build; repeat for more. |
+| `build --no-components` | Ignore the saved list. With no explicit names the root stub runs. |
 
-- `SECTIONS` blocks using `ULMK_DOMAIN_BSS(name)` / `ULMK_DOMAIN_DATA(name)` macros (`include/ulmk/linker.h`)
-- `ALIGN(ULMK_MPU_ALIGN)` before each domain boundary
+The frontend expands recognized `REQUIRES` transitively and passes explicit
+`ON`/`OFF` cache values for discovered names. Direct CMake uses existing
+cache values or manifest defaults: enable each dependency yourself.
+`ulmk_components_finalize()` ignores disabled consumers, rejects an unknown
+or disabled dependency of an enabled consumer, and rejects two enabled roots.
+With no root, [the default implementation](../stub/root_thread_stub.c) exits.
+A manifest flag cannot supply a missing C definition.
 
-### Not allowed
+**SDK mode** scans only `components/`. [The packaging script](../tools/sdk_build.sh)
+selects `ulmk_device_manager` independently of the firmware choices. Selected
+libraries ship as `libulmk_comp_<name>_<tag>.a` with headers under
+`include/component/<name>/`. The validation ELF uses the stub, and the SDK
+consumer provides the real root. See [SDK integration](build_system_spec.md).
 
-- `MEMORY` blocks — those live in Layer 3 (`memory.ld`)
-- Redefinition of kernel regions (`KERNEL_FLASH`, `KERNEL_RAM`, `SHARED_RAM`, `PERIPH`)
-- Absolute address assignments
+## 4. Start services from the root
 
-### Example
+The [kernel](../kernel/kernel_main.c) starts one userspace root at driver
+privilege with the initial capabilities and available resource IDs. There is
+no `main()` or automatic list of initializers. Use the boot information during
+bootstrap and copy fields needed later.
 
-```ld
-/* boards/qemu_tc3xx/board_console.ld.in */
-.domain_board_console (NOLOAD) :
-{
-    . = ALIGN(ULMK_MPU_ALIGN);
-    _ulmk_domain_board_console_start = .;
-    *(.domain_board_console.bss)
-    *(.domain_board_console.data)
-    _ulmk_domain_board_console_end = .;
-    . = ALIGN(ULMK_MPU_ALIGN);
-} > KERNEL_RAM
-```
+1. Start the board services the application needs via `board_services_init(info)`.
+2. Initialize shared services before their clients. For drivers, call each
+   instance's initializer from the root, not from another server.
+3. Create application threads with only the rights they need. Finish with
+   `ulmk_thread_exit()` or remain active if the root has a supervisory role.
 
----
+![Board services, application clients and the privileged BSP hooks](diagrams/board_bsp_split.png)
 
-## 7. Root Thread Ownership and Component Init
+[Editable diagram](diagrams/board_bsp_split.drawio). The actual service list
+depends on the BSP. [TC3xx board services](../boards/qemu_tc3xx/board_services.c)
+start the console and timer. `ulmk_board_init()` is a separate, early hardware
+hook that runs before C data initialization. Neither hook relies on a weak
+fallback.
 
-Exactly **one** enabled component must declare `ROOT_THREAD`. The build fails at configure time if zero or more than one component declares it.
+### A driver is a server, not a client library
 
-### Component init convention
+Keep one endpoint, server thread and state record per controller instance.
+The initializer checks the instance and repeated calls, creates the endpoint
+before the thread, sets `attr.caps` and `attr.resource_mask` as needed and
+returns the real TID or `ULMK_TID_INVALID`. Unwind partial setup on failure.
+Endpoint creation allows a call to queue; use a readiness notification if
+clients must know that hardware initialization succeeded.
 
-Every component's public header exports an `<name>_init()` function. This function:
-
-1. Creates the IPC endpoint and stores it in a module-internal static variable.
-2. Spawns the service thread, which calls `ulmk_ep_recv` on the pre-created endpoint.
-3. Returns the spawned TID (or `ULMK_TID_INVALID` on double-init).
-
-Because the endpoint is created in step 1 — before any other thread runs — client calls to the component's API are safe as soon as `<name>_init()` returns. No spin-wait, no race.
-
-```c
-/* include/my_component.h */
-ulmk_tid_t my_component_init(void);   /* spawns service thread; endpoint is ready on return */
-void     my_component_do_thing(int arg);  /* client API — calls IPC internally */
-```
-
-The root thread calls component inits in whatever order is needed:
-
-```c
-void ulmk_root_thread(const ulmk_boot_info_t *info)
-{
-    board_services_init(info);  /* board-provided weak-overridable function */
-    my_component_init();
-
-    ulmk_thread_exit();
-}
-```
-
-`board_services_init()` follows the same convention: it creates board service endpoints and spawns board service threads before returning. Its weak no-op stub lives in `stub/board_services_stub.c`. Real boards provide a strong definition in their board sources.
-
----
-
-## 8. Component Service Pattern — IPC as Implementation Detail
-
-IPC is an implementation mechanism, not part of a component's public interface. Callers use the component's C API; they never manipulate endpoints directly.
-
-### Structure
-
-```
-my_component/
-├── include/my_component.h    ← public: init + service calls (no ulmk_ep_t exposed)
-└── src/
-    ├── server.c               ← private: ulmk_ep_recv loop, business logic
-    └── client.c               ← private: IPC wrappers backing the public API
-```
-
-### Skeleton
+The public header exposes operations, not endpoint handles. For example,
+the private client can encode a single argument and distinguish transport
+failure from the server's status in the reply:
 
 ```c
-/* src/client.c — compiled into every caller's address space */
-#include <my_component.h>
-#include <ulmk/microkernel.h>
-
-#define MY_SVC_MSG_DO_THING  1u
-
-static ulmk_ep_t g_ep;
-
-ulmk_tid_t my_component_init(void)
+static int send_value(ulmk_ep_t ep, uint32_t value)
 {
-    static int done;
-    if (done)
-        return ULMK_TID_INVALID;
-    done = 1;
+	ulmk_msg_t msg = { .label = MSG_SET_VALUE };
+	int rc;
 
-    g_ep = ulmk_ep_create();   /* endpoint ready before server thread starts */
-
-    ulmk_thread_attr_t attr = {
-        .name       = "mysvc",
-        .entry      = my_service_entry,   /* defined in server.c */
-        .priority   = 5u,
-        .stack_size = 1024u,
-        .privilege  = ULMK_PRIV_DRIVER,
-    };
-    return ulmk_thread_create(&attr);
-}
-
-void my_component_do_thing(int arg)
-{
-    ulmk_msg_t msg = { .label = MY_SVC_MSG_DO_THING };
-    msg.data[0] = (uint32_t)arg;
-    ulmk_ep_call(g_ep, &msg, NULL);
+	msg.words[0] = value;
+	rc = ulmk_ep_call(ep, &msg);
+	if (rc != ULMK_OK) {
+		return rc;
+	}
+	return (int32_t)msg.words[0];
 }
 ```
+
+`MSG_SET_VALUE` and the reply format are private protocol choices. The
+[endpoint API](../include/ulmk/microkernel.h) overwrites the request in place.
+The server checks `ulmk_ep_recv(ep, &msg, &sender)`, validates the label and
+payload, performs the operation and checks `ulmk_ep_reply(sender, &reply)`.
+Reply even to unsupported requests. Only the server touches MMIO; it waits on
+IRQ notifications and acknowledges the interrupt after servicing the device.
+
+The [TC3xx console](../boards/qemu_tc3xx/board_console.c) illustrates this
+split. Its server maps `ULMK_RESOURCE_ID_CONSOLE` with `ULMK_CAP_MAP_PERIPH`.
+`board_console_putc()` sends one character. `puts` and `printf` send inline
+chunks: `words[0]` holds the length and the remaining five words carry up to
+20 bytes. The server never dereferences a caller's string pointer.
+
+## 5. Check placement in the link map
+
+An enabled target gets private `ULMK_MODULE_NAME` and `ULMK_APP_NAME`
+definitions. The [linker API](../cmake/linker_api.cmake) requests a
+`.comp_<name>_text` section and automatically registered `KERNEL_RAM` domain.
+The component is not a separate executable or a private address space.
+Unreferenced archive members need not appear in the final image.
 
 ```c
-/* src/server.c */
-#include <ulmk/microkernel.h>
+#include <ulmk/linker.h>
 
-extern ulmk_ep_t g_ep;   /* defined in client.c */
-
-void my_service_entry(void *arg)
-{
-    for (;;) {
-        ulmk_msg_t msg;
-        ulmk_tid_t sender;
-        ulmk_ep_recv(g_ep, &msg, &sender);
-
-        switch (msg.label) {
-        case MY_SVC_MSG_DO_THING:
-            /* handle ... */
-            break;
-        }
-        ulmk_ep_reply(sender, &(ulmk_msg_t){0});
-    }
-}
+static ULMK_PRIVATE ulmk_notif_t completion;
 ```
 
----
-
-## 9. hello_world Component Design
-
-**Location:** `components/hello_world/`
-
-**Purpose:** Reference builtin `ROOT_THREAD` component. Starts board services
-and the hello task. Independent of `ping_pong` (which lives in `ulmk_apps`).
-
-### CMakeLists.txt
-
-```cmake
-ulmk_component_register(
-    NAME         hello_world
-    ENABLED      OFF
-    SOURCES
-        src/root_thread.c
-        src/hello_world.c
-    INCLUDE_DIRS include
-    ROOT_THREAD
-)
-```
-
-### Sketches
-
-**root_thread.c:**
-```c
-#include <hello_world.h>
-#include <ulmk/microkernel.h>
-
-void board_services_init(const ulmk_boot_info_t *info);
-
-void ulmk_root_thread(const ulmk_boot_info_t *info)
-{
-    board_services_init(info);
-    hello_world_init(info);
-    ulmk_thread_exit();
-}
-```
-
-**hello_world.c:**
-```c
-#include <hello_world.h>
-#include <board_console.h>    /* board_console_puts(), board_console_putc() */
-#include <ulmk/microkernel.h>
-
-static void hello_entry(void *arg)
-{
-    (void)arg;
-    board_console_puts("ulmk: hello from userspace — hello world!\n");
-    ulmk_thread_exit();
-}
-
-ulmk_tid_t hello_world_init(const ulmk_boot_info_t *info)
-{
-    static int done;
-    if (done)
-        return ULMK_TID_INVALID;
-    done = 1;
-
-    ulmk_thread_attr_t attr = {
-        .name       = "hello",
-        .entry      = hello_entry,
-        .priority   = 10u,
-        .stack_size = 1024u,
-        .privilege  = ULMK_PRIV_USER,
-    };
-    return ulmk_thread_create(&attr);
-}
-```
-
----
-
-## 10. ping_pong Component Design
-
-**Location:** `../ulmk_apps/ping_pong/` (sibling apps repo, not builtin)
-
-**Purpose:** Standalone IPC demo. Exercises multi-component linking
-(`ulmk_comp_ping_pong.a` + MPU domain), synchronous IPC (`ep_call` /
-`ep_recv` / `ep_reply`), and board timer/console without board-specific
-headers. Has its own `ROOT_THREAD` — do not enable together with
-`hello_world`.
-
-```bash
-python3 tools/dev.py build --no-components --component ping_pong
-```
-
-### File layout
-
-```
-ulmk_apps/ping_pong/
-├── CMakeLists.txt
-├── include/ping_pong.h
-└── src/
-    ├── root_thread.c
-    └── ping_pong.c
-```
-
-### CMakeLists.txt
-
-```cmake
-ulmk_component_register(
-    NAME         ping_pong
-    ENABLED      OFF
-    SOURCES
-        src/root_thread.c
-        src/ping_pong.c
-    INCLUDE_DIRS include
-    ROOT_THREAD
-)
-```
-
----
-
-## 11. board_console — Board Source Service
-
-`board_console` is **not** a portable component. It is a board source compiled via `ULMK_BOARD_SOURCES` in `boards/qemu_tc3xx/board.cmake`.
-
-### Rationale
-
-The console MMIO address, peripheral type, and initialisation sequence are chip-specific. Placing board_console in board sources avoids a cross-board abstraction at this stage.
-
-### Public C API
-
-Callers `#include <board_console.h>` and call functions. No endpoint handle is ever exposed outside the module.
-
-```c
-/* boards/qemu_tc3xx/board_console.h */
-#ifndef BOARD_CONSOLE_H
-#define BOARD_CONSOLE_H
-
-void board_console_putc(char c);
-void board_console_puts(const char *s);
-
-#endif
-```
-
-### Location
-
-```
-boards/qemu_tc3xx/
-├── board.cmake             # adds board_console.c + board_services.c to ULMK_BOARD_SOURCES
-├── board_console.h         # public C API — included by any component that uses the console
-├── board_console.c         # client API + server thread + internal endpoint management
-├── board_services.h        # declares board_services_init()
-└── board_services.c        # board_services_init(): creates ep, spawns console thread
-```
-
-`board_services.h` is also added to the board include path so that `root_thread.c` in `hello_world` can call `board_services_init()` without a compile-time dependency on a specific board's `CMakeLists.txt`.
-
-A weak no-op stub in `stub/board_services_stub.c` allows kernel-only builds (no board services) to link cleanly.
-
-### Implementation sketch
-
-```c
-/* boards/qemu_tc3xx/board_console.c */
-#include <board_console.h>
-#include <ulmk/microkernel.h>
-
-#define CONSOLE_MSG_PUTC  1u
-
-/*
- * Endpoint created by board_services_init() before the server thread runs.
- * Visible to both client API functions and the server entry point.
- */
-static ulmk_ep_t g_ep;
-
-/* ---- client API ---- */
-
-void board_console_putc(char c)
-{
-    ulmk_msg_t msg = { .label = CONSOLE_MSG_PUTC };
-    msg.data[0]  = (uint8_t)c;
-    ulmk_ep_call(g_ep, &msg, NULL);
-}
-
-void board_console_puts(const char *s)
-{
-    while (*s)
-        board_console_putc(*s++);
-}
-
-/* ---- server thread ---- */
-
-static void console_server(void *arg)
-{
-    volatile uint32_t *virt = ulmk_mem_map(
-        (void *)ULMK_BOARD_VIRT_CONSOLE_BASE,
-        4u,
-        ULMK_PERM_READ | ULMK_PERM_WRITE,
-        ULMK_MMAP_PERIPH);
-
-    for (;;) {
-        ulmk_msg_t msg;
-        ulmk_tid_t sender;
-        ulmk_ep_recv(g_ep, &msg, &sender);
-        if (msg.label == CONSOLE_MSG_PUTC)
-            *virt = (uint32_t)msg.data[0];
-        ulmk_ep_reply(sender, &(ulmk_msg_t){0});
-    }
-}
-```
-
-```c
-/* boards/qemu_tc3xx/board_services.c */
-#include <board_services.h>
-#include <board_console.h>
-#include <ulmk/microkernel.h>
-
-extern ulmk_ep_t g_ep;   /* defined in board_console.c */
-
-void board_services_init(const ulmk_boot_info_t *info)
-{
-    /*
-     * Create endpoint before spawning the thread. Any call to
-     * board_console_putc() after this function returns is safe.
-     */
-    g_ep = ulmk_ep_create();
-
-    ulmk_thread_attr_t attr = {
-        .name       = "bcon",
-        .entry      = console_server,
-        .priority   = 1u,
-        .stack_size = 1024u,
-        .privilege  = ULMK_PRIV_DRIVER,
-    };
-    ulmk_thread_create(&attr);
-}
-```
-
----
-
-## 12. Open Questions
-
-*(No outstanding decisions. Update this section as new open points arise.)*
+`ULMK_PRIVATE` places this object in `.domain_<name>.bss`. The current
+[domain template](../linker/snippets/domain_data.ld.in) is `NOLOAD` even for
+`.domain_<name>.data`. Assign nonzero domain values during initialization;
+do not depend on `ULMK_PRIVATE_INIT` preserving an initializer. For ordinary
+initialized userspace data, use normal `.data`. See the
+[linker specification](linker_spec.md) for copy and zero ranges.
