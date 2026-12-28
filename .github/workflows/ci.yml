@@ -222,6 +222,9 @@ jobs:
       - name: Run SDK suite
         run: python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt --json-dir ci-results/e2e-riscv
 
+      - name: Check boot banner modes
+        run: python3 tools/dev.py tests integ --board boards/qemu_riscv_virt --test boot_banner --json-dir ci-results/e2e-riscv
+
       - name: Upload RISC-V results
         if: always()
         uses: actions/upload-artifact@v4
