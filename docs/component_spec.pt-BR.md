@@ -95,6 +95,34 @@ repositório e do irmão, ele também procura um nível abaixo dos agregadores.
 Para pacotes da placa, mantenha o registro diretamente em
 `<board>/components/<name>/`.
 
+### Bibliotecas opcionais em repositórios irmãos
+
+No firmware, o CMake também visita a raiz de `../ulmk_assymetric/` quando
+existem `CMakeLists.txt` e `cmake/ulmk_component.cmake`. No modo componente,
+o primeiro arquivo inclui o segundo. Coloque um único registro literal no
+segundo para que o `dev.py` o encontre sem executar a compilação independente.
+O Docker monta o pacote somente para leitura. O padrão é `OFF`.
+
+```bash
+python3 tools/dev.py components list
+python3 tools/dev.py build --board boards/qemu_riscv_virt \
+    --no-components --component hello_world --component ulmk_assymetric
+```
+
+Isso compila a biblioteca do host AMP junto com a demonstração, sem iniciar
+um processador remoto. Um cliente que usa a biblioteca deve declarar
+`REQUIRES ulmk_assymetric`; assim, basta selecionar o cliente. Sem o
+repositório, as demais compilações continuam funcionando, mas solicitar
+explicitamente o componente ausente gera erro.
+
+`ULMK_EXTERNAL_COMPONENTS` lista os **nomes dos diretórios irmãos** de confiança,
+separados por ponto e vírgula. O padrão é `ulmk_assymetric`. Defina a variável
+de ambiente para o `dev.py` ou passe `-DULMK_EXTERNAL_COMPONENTS=...` ao CMake.
+Uma lista vazia desativa a busca, por exemplo `ULMK_EXTERNAL_COMPONENTS= python3
+tools/dev.py build --no-components`. Isso não afeta `../ulmk_apps/`.
+
+### Seleção
+
 | Seleção | Efeito na compilação do firmware |
 |---|---|
 | `python3 tools/dev.py components status` | Compara os padrões do manifesto com as escolhas salvas. Adicione `--board PATH` para incluir os nomes da placa. |

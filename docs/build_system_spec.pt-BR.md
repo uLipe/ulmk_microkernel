@@ -99,6 +99,8 @@ que ficam fora de `dts/`.
 2. O CMake percorre, nessa ordem, `components/`, `<board>/components/` e o
    repositório irmão opcional `../ulmk_apps/`. Cada subdiretório imediato com
    `CMakeLists.txt` pode registrar um componente ou incluir subdiretórios.
+   Em seguida procura as [bibliotecas opcionais em repositórios irmãos](component_spec.pt-BR.md#bibliotecas-opcionais-em-repositórios-irmãos)
+   de `ULMK_EXTERNAL_COMPONENTS` (padrão: `ulmk_assymetric`).
    A [API de componentes](../cmake/component_api.cmake) valida as dependências
    habilitadas e rejeita um segundo `ROOT_THREAD`.
 3. O firmware inclui fora de `libulmk_kernel.a` o código de partida, os vetores
@@ -195,8 +197,8 @@ da distribuição anterior se precisar dela.
 
 [sdk_build.sh](../tools/sdk_build.sh) configura `ULMK_SDK=ON` e habilita
 explicitamente `ulmk_device_manager`. A seleção do SDK não usa `--component`
-nem a lista salva do firmware. A busca exclui demos da placa e aplicações do
-repositório irmão. Um ELF de validação liga a thread raiz padrão às bibliotecas
+nem a lista salva do firmware. A busca exclui demos da placa e pacotes dos
+repositórios irmãos. Um ELF de validação liga a thread raiz padrão às bibliotecas
 da placa e do kernel. As bibliotecas de componentes são compiladas e distribuídas
 separadamente; esse ELF não as exercita.
 

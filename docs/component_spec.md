@@ -92,6 +92,33 @@ Board sources in `ULMK_BOARD_SOURCES` are independent of this scan.
 packages it also looks one level below an aggregator; for board packages
 keep the registration directly under `<board>/components/<name>/`.
 
+### Optional sibling libraries
+
+For firmware, CMake also visits the root of `../ulmk_assymetric/` if both
+`CMakeLists.txt` and `cmake/ulmk_component.cmake` exist. The first file
+includes the second in component mode. Put one literal registration in the
+second file so `dev.py` can discover it without running the standalone build.
+The package is mounted read-only in Docker and defaults to `OFF`.
+
+```bash
+python3 tools/dev.py components list
+python3 tools/dev.py build --board boards/qemu_riscv_virt \
+    --no-components --component hello_world --component ulmk_assymetric
+```
+
+This builds the AMP host library alongside the demo. It does not start a
+remote processor. A client that uses the library should declare `REQUIRES
+ulmk_assymetric`; then select only the client. Without the checkout, other
+builds still work, but explicitly requesting the missing component fails.
+
+`ULMK_EXTERNAL_COMPONENTS` lists trusted **sibling directory names**, separated
+by semicolons. It defaults to `ulmk_assymetric`. Set it in the environment
+for `dev.py`, or pass `-DULMK_EXTERNAL_COMPONENTS=...` to CMake. An empty
+list skips discovery altogether, e.g. `ULMK_EXTERNAL_COMPONENTS= python3
+tools/dev.py build --no-components`. This does not affect `../ulmk_apps/`.
+
+### Selection
+
 | Selection | Effect on a firmware build |
 |---|---|
 | `python3 tools/dev.py components status` | Compare manifest defaults and saved choices. Add `--board PATH` for board-local names. |

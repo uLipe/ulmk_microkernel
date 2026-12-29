@@ -95,7 +95,10 @@ the table, not a parser. List includes outside `dts/` in `ULMK_DTS_DEPENDS`.
    code, plus `qemu_printk_hook.c` when the board supplies it.
 2. CMake scans `components/`, `<board>/components/` and the optional sibling
    `../ulmk_apps/`, in order. Immediate children with a `CMakeLists.txt` can
-   register a component or add subdirectories. The [component API](../cmake/component_api.cmake)
+   register a component or add subdirectories. It then checks the
+   [optional sibling libraries](component_spec.md#optional-sibling-libraries)
+   in `ULMK_EXTERNAL_COMPONENTS` (default: `ulmk_assymetric`).
+   The [component API](../cmake/component_api.cmake)
    validates enabled dependencies and rejects a second `ROOT_THREAD`.
 3. Firmware links startup, vectors as applicable, board sources,
    [userspace heap support](../components/ulmk_heap/heap.c) and
@@ -189,7 +192,7 @@ and preserve any distribution you need before rebuilding.
 
 [sdk_build.sh](../tools/sdk_build.sh) configures `ULMK_SDK=ON` and explicitly
 enables `ulmk_device_manager`. SDK selection does not use the firmware's
-`--component` flags or saved list. Board-local demos and sibling apps are
+`--component` flags or saved list. Board-local demos and sibling packages are
 not scanned. A validation ELF links the root stub against board and kernel;
 component libraries are built and shipped separately, not exercised by that ELF.
 

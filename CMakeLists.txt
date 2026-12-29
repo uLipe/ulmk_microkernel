@@ -159,7 +159,7 @@ endif()
 ulmk_apply_kernel_opt(ULMK_ARCH_EXE_SOURCES)
 
 # ---------------------------------------------------------------------------
-# Component scan — kernel/components/, board/components/, then ../ulmk_apps/
+# Component scan — built-ins, board, apps and optional sibling packages
 # ---------------------------------------------------------------------------
 
 message(STATUS "ULMK_ARCH=${ULMK_ARCH}  ULMK_CHIP_DIR=${ULMK_CHIP_DIR}")
@@ -201,6 +201,21 @@ if(NOT ULMK_SDK)
             endif()
         endforeach()
     endif()
+
+    # Only trusted siblings with a component manifest, never a glob of ../*.
+    set(ULMK_EXTERNAL_COMPONENTS "ulmk_assymetric" CACHE STRING
+        "Optional sibling component repositories (semicolon-separated)")
+    list(REMOVE_DUPLICATES ULMK_EXTERNAL_COMPONENTS)
+    foreach(_repo IN LISTS ULMK_EXTERNAL_COMPONENTS)
+        if(NOT "${_repo}" MATCHES "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+            message(FATAL_ERROR "Expected a sibling repository name, got '${_repo}'")
+        endif()
+        set(_dir "${CMAKE_SOURCE_DIR}/../${_repo}")
+        if(EXISTS "${_dir}/cmake/ulmk_component.cmake" AND
+           EXISTS "${_dir}/CMakeLists.txt")
+            add_subdirectory("${_dir}" "${CMAKE_BINARY_DIR}/external/${_repo}")
+        endif()
+    endforeach()
 endif()
 
 ulmk_components_finalize()

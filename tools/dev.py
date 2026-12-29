@@ -7,7 +7,7 @@ Subcommands:
     build               Configure and compile kernel ELF (CMake/Ninja)
     build qemu          Build if needed, then run in QEMU
     build --kernel      Emit a distributable SDK (libs + linker + headers)
-    components list     Discover under components/, <board>/components/, ../ulmk_apps/
+    components list     Discover built-in, board and sibling components
     components status   Show manifest default vs .ulmk/components.conf
     components enable   Persist component ON in .ulmk/components.conf
     components disable  Remove component from .ulmk/components.conf
@@ -126,7 +126,7 @@ def _base_docker_cmd(interactive: bool) -> list[str]:
 
 
 def _run_container() -> None:
-    cmd = _base_docker_cmd(interactive=True)
+    cmd = _base_docker_cmd(interactive=True) + _component_mounts()
     cmd += [IMAGE_NAME, "/bin/bash"]
     os.execvp("docker", cmd)
 
@@ -149,9 +149,32 @@ def _apps_mount() -> list[str]:
     return []
 
 
-def _component_scan_dirs(board_host: Path | None = None) -> list[Path]:
-    """Return directories that may contain ulmk_component_register()."""
-    dirs: list[Path] = []
+def _external_component_roots() -> list[Path]:
+    """Only mount explicitly named sibling packages with a component manifest."""
+    names = os.environ.get("ULMK_EXTERNAL_COMPONENTS", "ulmk_assymetric")
+    roots = []
+    for name in dict.fromkeys(names.split(";")):
+        if not name:
+            continue
+        if not re.fullmatch(r"[\w-][\w.-]*", name, re.ASCII):
+            sys.exit(f"error: expected a sibling repository name, got '{name}'")
+        root = WORKSPACE_ROOT.parent / name
+        if ((root / "CMakeLists.txt").is_file()
+                and (root / "cmake/ulmk_component.cmake").is_file()):
+            roots.append(root)
+    return roots
+
+
+def _component_mounts() -> list[str]:
+    mounts = _apps_mount()
+    for root in _external_component_roots():
+        mounts += ["--volume", f"{root}:/{root.name}:ro"]
+    return mounts
+
+
+def _component_manifests(board_host: Path | None = None) -> list[Path]:
+    """Return files that may contain ulmk_component_register()."""
+    manifests: list[Path] = []
 
     def _append_leaf_or_children(root: Path) -> None:
         """If CMakeLists registers a component, append root; else scan children.
@@ -164,11 +187,11 @@ def _component_scan_dirs(board_host: Path | None = None) -> list[Path]:
             return
         text = cmake.read_text()
         if re.search(r"ulmk_component_register\s*\(", text):
-            dirs.append(root)
+            manifests.append(cmake)
             return
         for sub in sorted(root.iterdir()):
             if sub.is_dir() and (sub / "CMakeLists.txt").is_file():
-                dirs.append(sub)
+                manifests.append(sub / "CMakeLists.txt")
 
     comp_root = WORKSPACE_ROOT / "components"
     if comp_root.is_dir():
@@ -181,7 +204,7 @@ def _component_scan_dirs(board_host: Path | None = None) -> list[Path]:
         if board_comps.is_dir():
             for entry in sorted(board_comps.iterdir()):
                 if entry.is_dir() and (entry / "CMakeLists.txt").is_file():
-                    dirs.append(entry)
+                    manifests.append(entry / "CMakeLists.txt")
 
     apps_root = WORKSPACE_ROOT.parent / "ulmk_apps"
     if apps_root.is_dir():
@@ -189,12 +212,14 @@ def _component_scan_dirs(board_host: Path | None = None) -> list[Path]:
             if entry.is_dir():
                 _append_leaf_or_children(entry)
 
-    return dirs
+    for root in _external_component_roots():
+        manifests.append(root / "cmake/ulmk_component.cmake")
+    return manifests
 
 
 def _parse_component_cmake(path: Path) -> dict | None:
-    text = path.read_text()
-    m = re.search(r"ulmk_component_register\s*\((.*)\)", text, re.DOTALL)
+    text = re.sub(r"#[^\n]*", "", path.read_text())
+    m = re.search(r"ulmk_component_register\s*\((.*?)\)", text, re.DOTALL)
     if not m:
         return None
 
@@ -208,19 +233,18 @@ def _parse_component_cmake(path: Path) -> dict | None:
 
     requires: list[str] = []
     req_m = re.search(
-        r"REQUIRES\s+(.*?)(?=\n\s*(?:"
+        r"\bREQUIRES\s+(.*?)(?=\s+(?:"
         + "|".join(_REGISTER_KW - {"REQUIRES"})
-        + r")\b|\))",
+        + r")\b|$)",
         body,
         re.DOTALL,
     )
     if req_m:
         requires = req_m.group(1).split()
 
-    try:
-        comp_path = path.parent.relative_to(WORKSPACE_ROOT)
-    except ValueError:
-        comp_path = path.parent
+    comp_path = path.parent if path.name == "CMakeLists.txt" else path.parent.parent
+    if comp_path.is_relative_to(WORKSPACE_ROOT):
+        comp_path = comp_path.relative_to(WORKSPACE_ROOT)
 
     return {
         "name": name_m.group(1),
@@ -233,8 +257,8 @@ def _parse_component_cmake(path: Path) -> dict | None:
 
 def _discover_components(board_host: Path | None = None) -> list[dict]:
     found: list[dict] = []
-    for d in _component_scan_dirs(board_host):
-        info = _parse_component_cmake(d / "CMakeLists.txt")
+    for manifest in _component_manifests(board_host):
+        info = _parse_component_cmake(manifest)
         if info:
             found.append(info)
     return sorted(found, key=lambda c: c["name"])
@@ -277,6 +301,9 @@ def _resolve_enabled_components(
     no_components: bool,
     board_host: Path | None = None,
 ) -> set[str]:
+    by_name = {c["name"]: c for c in _discover_components(board_host)}
+    if cli_components:
+        _validate_component_names(cli_components, set(by_name))
     if no_components:
         enabled = set(cli_components or [])
     else:
@@ -286,7 +313,6 @@ def _resolve_enabled_components(
 
     # Pull in REQUIRES transitively so --no-components --component foo
     # still builds foo's dependencies (e.g. silicon_* → ulmk_device_manager).
-    by_name = {c["name"]: c for c in _discover_components(board_host)}
     pending = list(enabled)
     while pending:
         name = pending.pop()
@@ -303,17 +329,15 @@ def _resolve_enabled_components(
 def _component_cmake_flags(
     enabled: set[str], board_host: Path | None = None
 ) -> list[str]:
-    flags: list[str] = []
+    repos = ";".join(root.name for root in _external_component_roots())
+    flags = [f"-DULMK_EXTERNAL_COMPONENTS={repos}"]
     for name in _component_names(board_host):
         val = "ON" if name in enabled else "OFF"
         flags.append(f"-DULMK_COMP_{name}_ENABLED={val}")
     return flags
 
 
-def _validate_component_names(
-    names: list[str], board_host: Path | None = None
-) -> None:
-    known = set(_component_names(board_host))
+def _validate_component_names(names: list[str], known: set[str]) -> None:
     for name in names:
         if name not in known:
             sys.exit(
@@ -351,8 +375,10 @@ def _run_components(args: argparse.Namespace) -> None:
             print("\nconfig: (none — all components OFF)")
         return
 
+    if action in ("enable", "disable"):
+        _validate_component_names(args.names, {c["name"] for c in comps})
+
     if action == "enable":
-        _validate_component_names(args.names, board_host)
         conf |= set(args.names)
         _save_components_conf(conf)
         print(f"enabled: {', '.join(args.names)}")
@@ -360,7 +386,6 @@ def _run_components(args: argparse.Namespace) -> None:
         return
 
     if action == "disable":
-        _validate_component_names(args.names, board_host)
         for name in args.names:
             conf.discard(name)
         _save_components_conf(conf)
@@ -500,7 +525,7 @@ def _build_shell(board_container: str, board: dict,
     cfg.append(f"    -DULMK_CONFIG_ENABLE_SMP={int(enable_smp)} \\")
     cfg.append(f"    -DULMK_CONFIG_MMU={int(enable_mmu)} \\")
     for flag in component_flags:
-        cfg.append(f"    {flag} \\")
+        cfg.append(f"    {shlex.quote(flag)} \\")
     cfg += [
         "    -GNinja \\",
         "    --no-warn-unused-cli",
@@ -590,7 +615,7 @@ def _run_sdk_build(args: argparse.Namespace) -> None:
 
     cmd = _base_docker_cmd(interactive=False) + [
         "--volume", f"{BUILD_DIR}:/build",
-    ] + extra_mounts + _apps_mount()
+    ] + extra_mounts
     cmd += [IMAGE_NAME, "/bin/bash", "-c", shell_cmd]
     subprocess.run(cmd, check=True)
 
@@ -700,7 +725,7 @@ def _run_build(args: argparse.Namespace) -> None:
         return
 
     if board_container == "/board":
-        component_flags.append(f"-DULMK_BOARD_NAME={shlex.quote(board_host.name)}")
+        component_flags.append(f"-DULMK_BOARD_NAME={board_host.name}")
     elf = BUILD_DIR / build_subdir / "ulmk"
     if run_qemu and not args.clean and elf.is_file():
         shell_cmd = _qemu_only_shell(board, build_subdir)
@@ -713,7 +738,7 @@ def _run_build(args: argparse.Namespace) -> None:
     cmd = _base_docker_cmd(
         interactive=run_qemu and sys.stdout.isatty()) + [
         "--volume", f"{BUILD_DIR}:/build",
-    ] + extra_mounts + _apps_mount()
+    ] + extra_mounts + _component_mounts()
 
     cmd += [IMAGE_NAME, "/bin/bash", "-c", shell_cmd]
     subprocess.run(cmd, check=True)
@@ -942,7 +967,8 @@ def _silicon_case_shell(name: str, board_container: str, board: dict,
                         enable_smp: bool, enable_mmu: bool,
                         timeout: int) -> str:
     """Build one silicon case alone and judge it by its console sentinels."""
-    flags = _component_cmake_flags({name}, board_host)
+    enabled = _resolve_enabled_components([name], True, board_host)
+    flags = _component_cmake_flags(enabled, board_host)
     if name == "silicon_wcet":
         flags.append("-DULMK_CONFIG_SYSCALL_WCET=1")
     build = _build_shell(board_container, board, True, False, flags,
@@ -1027,7 +1053,7 @@ def _run_silicon(args: argparse.Namespace) -> None:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = _base_docker_cmd(interactive=False) + [
         "--volume", f"{BUILD_DIR}:/build",
-    ] + extra_mounts + _apps_mount()
+    ] + extra_mounts + _component_mounts()
     json_dir = getattr(args, "json_dir", None)
     if json_dir:
         Path(json_dir).resolve().mkdir(parents=True, exist_ok=True)
@@ -1320,8 +1346,10 @@ examples:
         help="Discover and enable/disable kernel components",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Components live under components/, <board>/components/, and\n"
-            "../ulmk_apps/.  All are OFF by default; enable them explicitly.\n"
+            "Components live under components/, <board>/components/,\n"
+            "../ulmk_apps/ and optional ULMK_EXTERNAL_COMPONENTS siblings\n"
+            "(semicolon-separated; default: ulmk_assymetric; empty: none).\n"
+            "All are OFF by default; enable them explicitly.\n"
             "Pass --board so board-local components are discoverable.\n\n"
             "  components list --board PATH\n"
             "  components status --board PATH\n"
