@@ -55,3 +55,17 @@ de thread e atualizado na revogação. DPR1 inclui as pilhas e o pool. No TC275,
 DPR3 fixa uma pilha e DPR4–15 armazenam janelas sob demanda. Consulte as
 [notas sobre traps](TRAP_LIMITATIONS.pt-BR.md) antes de interpretar o sucesso
 da suíte de isolamento.
+
+## Salvamento de contexto e falhas da MPU
+
+A [imagem de desenvolvimento](../../../../tools/docker/Dockerfile) aplica uma
+[correção de CSA](../../../../tools/docker/tricore-csa.patch) ao Linumiz `v2.0.0`.
+Recompile imagens antigas com `python3 tools/dev.py --rebuild`. Sem a correção,
+`mem_many_areas` podia gerar um trap de classe 1, TIN 2 ao acessar `0x70004000`
+sem tradução em cache durante uma transferência implícita de contexto.
+
+O [manual TC1.6.2, vol. 1, §10.3.3](https://www.infineon.com/assets/row/public/documents/10/44/infineon-aurix-architecture-vol1-usermanual-en.pdf)
+isenta o salvamento e a restauração de contexto por hardware das verificações
+da MPU. Um índice de TLB separado impede que acessos comuns a dados reutilizem
+essas traduções. O [teste whitebox](../../../../tests/sdk_suite/arch_whitebox/ctx_early_tricore/csa_mpu.S)
+exige que `CALL` e `RET` funcionem e que `LD.W` no mesmo frame gere um trap.

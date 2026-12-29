@@ -53,3 +53,17 @@ physical mapping per thread, installed on map and switch and updated on
 revoke. DPR1 includes stacks and the pool. On TC275, DPR3 pins a stack and
 DPR4–15 cache windows on demand. See the [trap notes](TRAP_LIMITATIONS.md)
 before interpreting a passing isolation suite.
+
+## Context saves and MPU faults
+
+The [dev image](../../../../tools/docker/Dockerfile) applies a
+[CSA patch](../../../../tools/docker/tricore-csa.patch) to Linumiz `v2.0.0`.
+Rebuild older images with `python3 tools/dev.py --rebuild`. Without the
+patch, `mem_many_areas` could trap with class 1, TIN 2 on a cold translation
+of `0x70004000` during an implicit context transfer.
+
+[TC1.6.2, vol. 1, §10.3.3](https://www.infineon.com/assets/row/public/documents/10/44/infineon-aurix-architecture-vol1-usermanual-en.pdf)
+exempts hardware context saves and restores from MPU checks. A separate
+TLB index keeps those translations out of ordinary data accesses. The
+[whitebox test](../../../../tests/sdk_suite/arch_whitebox/ctx_early_tricore/csa_mpu.S)
+requires `CALL` and `RET` to succeed and `LD.W` on the same frame to trap.

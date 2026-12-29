@@ -22,7 +22,13 @@ include $(ROOT)/tests/integ_common.mk
 CFLAGS += -fno-data-sections
 
 # QEMU runs the primary CSA test; CPU2 objects never enter its ELF.
-.PHONY: check_boot_cpu
-run: check_boot_cpu
+.PHONY: check_boot_cpu check_csa_mpu
+run: check_boot_cpu check_csa_mpu
 check_boot_cpu: $(TARGET)
 	@python3 check_boot_cpu.py $(ROOT) $(CC) $(INTEG_KERNEL_CFLAGS)
+
+check_csa_mpu: csa_mpu.S | gen_config
+	$(CC) $(ARCH_CFLAGS) -nostdlib $(LDFLAGS) $< -o $(GEN_INC)/csa_mpu.elf
+	timeout --kill-after=2 5 $(QEMU) -machine $(MACHINE) -nographic \
+		-kernel $(GEN_INC)/csa_mpu.elf </dev/null
+	@echo "ctx_early_tricore: implicit CSA and explicit MPU check PASS"

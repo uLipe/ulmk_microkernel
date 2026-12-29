@@ -1,0 +1,345 @@
+diff --git a/target/tricore/cpu.h b/target/tricore/cpu.h
+index 13b3f59..37e02dc 100644
+--- a/target/tricore/cpu.h
++++ b/target/tricore/cpu.h
+@@ -392,4 +392,6 @@ int tricore_cpu_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n);
+ void fpu_set_state(CPUTriCoreState *env);
+
++/* Keep implicit CSA translations out of the ordinary data TLB (index 0). */
++#define MMU_CSA_IDX 1
+ #define MMU_USER_IDX 2
+
+@@ -405,10 +407,13 @@ bool tricore_cpu_exec_interrupt(CPUState *cs, int interrupt_request);
+ void tricore_cpu_do_interrupt(CPUState *cs);
+ void tricore_check_interrupts(CPUTriCoreState *cs);
+-void tricore_store_context_upper(CPUTriCoreState *env, uint32_t ea);
+-void tricore_store_context_lower(CPUTriCoreState *env, uint32_t ea);
++void tricore_store_context_upper(CPUTriCoreState *env, uint32_t ea,
++                                 int mmu_idx);
++void tricore_store_context_lower(CPUTriCoreState *env, uint32_t ea,
++                                 int mmu_idx);
+ void tricore_load_context_upper(CPUTriCoreState *env, uint32_t ea,
+-                                uint32_t *new_PCXI, uint32_t *new_PSW);
+-void tricore_load_context_lower(CPUTriCoreState *env, uint32_t ea, uint32_t *ra,
+-                                uint32_t *pcxi);
++                                int mmu_idx, uint32_t *new_PCXI,
++                                uint32_t *new_PSW);
++void tricore_load_context_lower(CPUTriCoreState *env, uint32_t ea,
++                                int mmu_idx, uint32_t *ra, uint32_t *pcxi);
+
+ void tricore_cpu_register(const TriCoreCPUInfo *info);
+diff --git a/target/tricore/cpu_helper.c b/target/tricore/cpu_helper.c
+index 9fb1a5f..381ea67 100644
+--- a/target/tricore/cpu_helper.c
++++ b/target/tricore/cpu_helper.c
+@@ -54,7 +54,7 @@ void tricore_cpu_do_interrupt(CPUState *cs)
+                       ((env->FCX & MASK_FCX_FCXO) << 6);
+
+-        uint32_t new_FCX = cpu_ldl_le_data(env, ea);
++        uint32_t new_FCX = cpu_ldl_le_mmuidx_ra(env, ea, MMU_CSA_IDX, 0);
+
+-        tricore_store_context_upper(env, ea);
++        tricore_store_context_upper(env, ea, MMU_CSA_IDX);
+         env->PCXI = (temp_FCX & 0xFFFFF) | ul_mask;
+         env->FCX = new_FCX;
+diff --git a/target/tricore/helper.c b/target/tricore/helper.c
+index b3effad..2bf7abb 100644
+--- a/target/tricore/helper.c
++++ b/target/tricore/helper.c
+@@ -247,4 +247,10 @@ static int get_physical_address(CPUTriCoreState *env, hwaddr *physical,
+     }
+
++    /* TC1.6.2 vol. 1, 10.3.3: context saves/restores need no MPU grant. */
++    if (mmu_idx == MMU_CSA_IDX) {
++        *prot = PAGE_READ | PAGE_WRITE;
++        return TLBRET_MATCH;
++    }
++
+     if (tricore_mpu_enabled(env)) {
+         int allowed;
+diff --git a/target/tricore/op_helper.c b/target/tricore/op_helper.c
+index d227dff..dd4d2c9 100644
+--- a/target/tricore/op_helper.c
++++ b/target/tricore/op_helper.c
+@@ -2491,84 +2491,87 @@ static bool cdc_zero(uint32_t *psw)
+ }
+
+-void tricore_store_context_upper(CPUTriCoreState *env, uint32_t ea)
+-{
+-    cpu_stl_le_data(env, ea, env->PCXI);
+-    cpu_stl_le_data(env, ea + 4, psw_read(env));
+-    cpu_stl_le_data(env, ea + 8, env->gpr_a[10]);
+-    cpu_stl_le_data(env, ea + 12, env->gpr_a[11]);
+-    cpu_stl_le_data(env, ea + 16, env->gpr_d[8]);
+-    cpu_stl_le_data(env, ea + 20, env->gpr_d[9]);
+-    cpu_stl_le_data(env, ea + 24, env->gpr_d[10]);
+-    cpu_stl_le_data(env, ea + 28, env->gpr_d[11]);
+-    cpu_stl_le_data(env, ea + 32, env->gpr_a[12]);
+-    cpu_stl_le_data(env, ea + 36, env->gpr_a[13]);
+-    cpu_stl_le_data(env, ea + 40, env->gpr_a[14]);
+-    cpu_stl_le_data(env, ea + 44, env->gpr_a[15]);
+-    cpu_stl_le_data(env, ea + 48, env->gpr_d[12]);
+-    cpu_stl_le_data(env, ea + 52, env->gpr_d[13]);
+-    cpu_stl_le_data(env, ea + 56, env->gpr_d[14]);
+-    cpu_stl_le_data(env, ea + 60, env->gpr_d[15]);
+-}
+-
+-void tricore_store_context_lower(CPUTriCoreState *env, uint32_t ea)
+-{
+-    cpu_stl_le_data(env, ea, env->PCXI);
+-    cpu_stl_le_data(env, ea + 4, env->gpr_a[11]);
+-    cpu_stl_le_data(env, ea + 8, env->gpr_a[2]);
+-    cpu_stl_le_data(env, ea + 12, env->gpr_a[3]);
+-    cpu_stl_le_data(env, ea + 16, env->gpr_d[0]);
+-    cpu_stl_le_data(env, ea + 20, env->gpr_d[1]);
+-    cpu_stl_le_data(env, ea + 24, env->gpr_d[2]);
+-    cpu_stl_le_data(env, ea + 28, env->gpr_d[3]);
+-    cpu_stl_le_data(env, ea + 32, env->gpr_a[4]);
+-    cpu_stl_le_data(env, ea + 36, env->gpr_a[5]);
+-    cpu_stl_le_data(env, ea + 40, env->gpr_a[6]);
+-    cpu_stl_le_data(env, ea + 44, env->gpr_a[7]);
+-    cpu_stl_le_data(env, ea + 48, env->gpr_d[4]);
+-    cpu_stl_le_data(env, ea + 52, env->gpr_d[5]);
+-    cpu_stl_le_data(env, ea + 56, env->gpr_d[6]);
+-    cpu_stl_le_data(env, ea + 60, env->gpr_d[7]);
++void tricore_store_context_upper(CPUTriCoreState *env, uint32_t ea,
++                                 int mmu_idx)
++{
++    cpu_stl_le_mmuidx_ra(env, ea, env->PCXI, mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 4, psw_read(env), mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 8, env->gpr_a[10], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 12, env->gpr_a[11], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 16, env->gpr_d[8], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 20, env->gpr_d[9], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 24, env->gpr_d[10], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 28, env->gpr_d[11], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 32, env->gpr_a[12], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 36, env->gpr_a[13], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 40, env->gpr_a[14], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 44, env->gpr_a[15], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 48, env->gpr_d[12], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 52, env->gpr_d[13], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 56, env->gpr_d[14], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 60, env->gpr_d[15], mmu_idx, 0);
++}
++
++void tricore_store_context_lower(CPUTriCoreState *env, uint32_t ea,
++                                 int mmu_idx)
++{
++    cpu_stl_le_mmuidx_ra(env, ea, env->PCXI, mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 4, env->gpr_a[11], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 8, env->gpr_a[2], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 12, env->gpr_a[3], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 16, env->gpr_d[0], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 20, env->gpr_d[1], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 24, env->gpr_d[2], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 28, env->gpr_d[3], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 32, env->gpr_a[4], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 36, env->gpr_a[5], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 40, env->gpr_a[6], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 44, env->gpr_a[7], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 48, env->gpr_d[4], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 52, env->gpr_d[5], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 56, env->gpr_d[6], mmu_idx, 0);
++    cpu_stl_le_mmuidx_ra(env, ea + 60, env->gpr_d[7], mmu_idx, 0);
+ }
+
+ void tricore_load_context_upper(CPUTriCoreState *env, uint32_t ea,
+-                                  uint32_t *new_PCXI, uint32_t *new_PSW)
+-{
+-    *new_PCXI = cpu_ldl_le_data(env, ea);
+-    *new_PSW = cpu_ldl_le_data(env, ea + 4);
+-    env->gpr_a[10] = cpu_ldl_le_data(env, ea + 8);
+-    env->gpr_a[11] = cpu_ldl_le_data(env, ea + 12);
+-    env->gpr_d[8]  = cpu_ldl_le_data(env, ea + 16);
+-    env->gpr_d[9]  = cpu_ldl_le_data(env, ea + 20);
+-    env->gpr_d[10] = cpu_ldl_le_data(env, ea + 24);
+-    env->gpr_d[11] = cpu_ldl_le_data(env, ea + 28);
+-    env->gpr_a[12] = cpu_ldl_le_data(env, ea + 32);
+-    env->gpr_a[13] = cpu_ldl_le_data(env, ea + 36);
+-    env->gpr_a[14] = cpu_ldl_le_data(env, ea + 40);
+-    env->gpr_a[15] = cpu_ldl_le_data(env, ea + 44);
+-    env->gpr_d[12] = cpu_ldl_le_data(env, ea + 48);
+-    env->gpr_d[13] = cpu_ldl_le_data(env, ea + 52);
+-    env->gpr_d[14] = cpu_ldl_le_data(env, ea + 56);
+-    env->gpr_d[15] = cpu_ldl_le_data(env, ea + 60);
++                                int mmu_idx, uint32_t *new_PCXI,
++                                uint32_t *new_PSW)
++{
++    *new_PCXI = cpu_ldl_le_mmuidx_ra(env, ea, mmu_idx, 0);
++    *new_PSW = cpu_ldl_le_mmuidx_ra(env, ea + 4, mmu_idx, 0);
++    env->gpr_a[10] = cpu_ldl_le_mmuidx_ra(env, ea + 8, mmu_idx, 0);
++    env->gpr_a[11] = cpu_ldl_le_mmuidx_ra(env, ea + 12, mmu_idx, 0);
++    env->gpr_d[8]  = cpu_ldl_le_mmuidx_ra(env, ea + 16, mmu_idx, 0);
++    env->gpr_d[9]  = cpu_ldl_le_mmuidx_ra(env, ea + 20, mmu_idx, 0);
++    env->gpr_d[10] = cpu_ldl_le_mmuidx_ra(env, ea + 24, mmu_idx, 0);
++    env->gpr_d[11] = cpu_ldl_le_mmuidx_ra(env, ea + 28, mmu_idx, 0);
++    env->gpr_a[12] = cpu_ldl_le_mmuidx_ra(env, ea + 32, mmu_idx, 0);
++    env->gpr_a[13] = cpu_ldl_le_mmuidx_ra(env, ea + 36, mmu_idx, 0);
++    env->gpr_a[14] = cpu_ldl_le_mmuidx_ra(env, ea + 40, mmu_idx, 0);
++    env->gpr_a[15] = cpu_ldl_le_mmuidx_ra(env, ea + 44, mmu_idx, 0);
++    env->gpr_d[12] = cpu_ldl_le_mmuidx_ra(env, ea + 48, mmu_idx, 0);
++    env->gpr_d[13] = cpu_ldl_le_mmuidx_ra(env, ea + 52, mmu_idx, 0);
++    env->gpr_d[14] = cpu_ldl_le_mmuidx_ra(env, ea + 56, mmu_idx, 0);
++    env->gpr_d[15] = cpu_ldl_le_mmuidx_ra(env, ea + 60, mmu_idx, 0);
+ }
+
+ void tricore_load_context_lower(CPUTriCoreState *env, uint32_t ea,
+-                                  uint32_t *ra, uint32_t *pcxi)
+-{
+-    *pcxi = cpu_ldl_le_data(env, ea);
+-    *ra = cpu_ldl_le_data(env, ea + 4);
+-    env->gpr_a[2] = cpu_ldl_le_data(env, ea + 8);
+-    env->gpr_a[3] = cpu_ldl_le_data(env, ea + 12);
+-    env->gpr_d[0] = cpu_ldl_le_data(env, ea + 16);
+-    env->gpr_d[1] = cpu_ldl_le_data(env, ea + 20);
+-    env->gpr_d[2] = cpu_ldl_le_data(env, ea + 24);
+-    env->gpr_d[3] = cpu_ldl_le_data(env, ea + 28);
+-    env->gpr_a[4] = cpu_ldl_le_data(env, ea + 32);
+-    env->gpr_a[5] = cpu_ldl_le_data(env, ea + 36);
+-    env->gpr_a[6] = cpu_ldl_le_data(env, ea + 40);
+-    env->gpr_a[7] = cpu_ldl_le_data(env, ea + 44);
+-    env->gpr_d[4] = cpu_ldl_le_data(env, ea + 48);
+-    env->gpr_d[5] = cpu_ldl_le_data(env, ea + 52);
+-    env->gpr_d[6] = cpu_ldl_le_data(env, ea + 56);
+-    env->gpr_d[7] = cpu_ldl_le_data(env, ea + 60);
++                                int mmu_idx, uint32_t *ra, uint32_t *pcxi)
++{
++    *pcxi = cpu_ldl_le_mmuidx_ra(env, ea, mmu_idx, 0);
++    *ra = cpu_ldl_le_mmuidx_ra(env, ea + 4, mmu_idx, 0);
++    env->gpr_a[2] = cpu_ldl_le_mmuidx_ra(env, ea + 8, mmu_idx, 0);
++    env->gpr_a[3] = cpu_ldl_le_mmuidx_ra(env, ea + 12, mmu_idx, 0);
++    env->gpr_d[0] = cpu_ldl_le_mmuidx_ra(env, ea + 16, mmu_idx, 0);
++    env->gpr_d[1] = cpu_ldl_le_mmuidx_ra(env, ea + 20, mmu_idx, 0);
++    env->gpr_d[2] = cpu_ldl_le_mmuidx_ra(env, ea + 24, mmu_idx, 0);
++    env->gpr_d[3] = cpu_ldl_le_mmuidx_ra(env, ea + 28, mmu_idx, 0);
++    env->gpr_a[4] = cpu_ldl_le_mmuidx_ra(env, ea + 32, mmu_idx, 0);
++    env->gpr_a[5] = cpu_ldl_le_mmuidx_ra(env, ea + 36, mmu_idx, 0);
++    env->gpr_a[6] = cpu_ldl_le_mmuidx_ra(env, ea + 40, mmu_idx, 0);
++    env->gpr_a[7] = cpu_ldl_le_mmuidx_ra(env, ea + 44, mmu_idx, 0);
++    env->gpr_d[4] = cpu_ldl_le_mmuidx_ra(env, ea + 48, mmu_idx, 0);
++    env->gpr_d[5] = cpu_ldl_le_mmuidx_ra(env, ea + 52, mmu_idx, 0);
++    env->gpr_d[6] = cpu_ldl_le_mmuidx_ra(env, ea + 56, mmu_idx, 0);
++    env->gpr_d[7] = cpu_ldl_le_mmuidx_ra(env, ea + 60, mmu_idx, 0);
+ }
+
+@@ -2608,9 +2611,9 @@ void helper_call(CPUTriCoreState *env, uint32_t next_pc)
+          ((env->FCX & MASK_FCX_FCXO) << 6);
+     /* new_FCX = M(EA, word); */
+-    new_FCX = cpu_ldl_le_data(env, ea);
++    new_FCX = cpu_ldl_le_mmuidx_ra(env, ea, MMU_CSA_IDX, 0);
+     /* M(EA, 16 * word) = {PCXI, PSW, A[10], A[11], D[8], D[9], D[10], D[11],
+                            A[12], A[13], A[14], A[15], D[12], D[13], D[14],
+                            D[15]}; */
+-    tricore_store_context_upper(env, ea);
++    tricore_store_context_upper(env, ea, MMU_CSA_IDX);
+
+     /* PCXI.PCPN = ICR.CCPN; */
+@@ -2672,7 +2675,7 @@ void helper_ret(CPUTriCoreState *env)
+     /* {new_PCXI, new_PSW, A[10], A[11], D[8], D[9], D[10], D[11], A[12],
+         A[13], A[14], A[15], D[12], D[13], D[14], D[15]} = M(EA, 16 * word); */
+-    tricore_load_context_upper(env, ea, &new_PCXI, &new_PSW);
++    tricore_load_context_upper(env, ea, MMU_CSA_IDX, &new_PCXI, &new_PSW);
+     /* M(EA, word) = FCX; */
+-    cpu_stl_le_data(env, ea, env->FCX);
++    cpu_stl_le_mmuidx_ra(env, ea, env->FCX, MMU_CSA_IDX, 0);
+     /* FCX[19: 0] = PCXI[19: 0]; */
+     env->FCX = (env->FCX & 0xfff00000) + (env->PCXI & 0x000fffff);
+@@ -2712,8 +2715,8 @@ void helper_bisr(CPUTriCoreState *env, uint32_t const9)
+
+     /* new_FCX = M(EA, word); */
+-    new_FCX = cpu_ldl_le_data(env, ea);
++    new_FCX = cpu_ldl_le_mmuidx_ra(env, ea, MMU_CSA_IDX, 0);
+     /* M(EA, 16 * word) = {PCXI, A[11], A[2], A[3], D[0], D[1], D[2], D[3], A[4]
+                            , A[5], A[6], A[7], D[4], D[5], D[6], D[7]}; */
+-    tricore_store_context_lower(env, ea);
++    tricore_store_context_lower(env, ea, MMU_CSA_IDX);
+
+
+@@ -2774,7 +2777,7 @@ void helper_rfe(CPUTriCoreState *env)
+     /*{new_PCXI, PSW, A[10], A[11], D[8], D[9], D[10], D[11], A[12],
+       A[13], A[14], A[15], D[12], D[13], D[14], D[15]} = M(EA, 16 * word); */
+-    tricore_load_context_upper(env, ea, &new_PCXI, &new_PSW);
++    tricore_load_context_upper(env, ea, MMU_CSA_IDX, &new_PCXI, &new_PSW);
+     /* M(EA, word) = FCX;*/
+-    cpu_stl_le_data(env, ea, env->FCX);
++    cpu_stl_le_mmuidx_ra(env, ea, env->FCX, MMU_CSA_IDX, 0);
+     /* FCX[19: 0] = PCXI[19: 0]; */
+     env->FCX = (env->FCX & 0xfff00000) + (env->PCXI & 0x000fffff);
+@@ -2826,7 +2829,7 @@ void helper_rfh(CPUTriCoreState *env)
+         (pcxi_get_pcxo(env) << 6);
+     /* {new_PCXI, csa_PSW, A[10], A[11], D[8], D[9], D[10], D[11], A[12], A[13], A[14], A[15], D[12], D[13], D[14], D[15]} = M(EA, 16-word); */
+-    tricore_load_context_upper(env, ea, &new_PCXI, &new_PSW);
++    tricore_load_context_upper(env, ea, MMU_CSA_IDX, &new_PCXI, &new_PSW);
+     /* M(EA, word) = HRHV.FCX; */
+-    cpu_stl_le_data(env, ea, env->FCX);
++    cpu_stl_le_mmuidx_ra(env, ea, env->FCX, MMU_CSA_IDX, 0);
+     /* HRHV.FCX[19:0] = PCXI[19:0]; */
+     env->FCX = (env->PCXI & 0xfff00000) + (env->PCXI & 0x000fffff);
+@@ -2887,5 +2890,7 @@ void helper_ldlcx(CPUTriCoreState *env, uint32_t ea)
+     uint32_t dummy;
+     /* insn doesn't load PCXI and RA */
+-    tricore_load_context_lower(env, ea, &dummy, &dummy);
++    tricore_load_context_lower(env, ea,
++                               cpu_mmu_index(env_cpu(env), false),
++                               &dummy, &dummy);
+ }
+
+@@ -2894,15 +2899,17 @@ void helper_lducx(CPUTriCoreState *env, uint32_t ea)
+     uint32_t dummy;
+     /* insn doesn't load PCXI and PSW */
+-    tricore_load_context_upper(env, ea, &dummy, &dummy);
++    tricore_load_context_upper(env, ea,
++                               cpu_mmu_index(env_cpu(env), false),
++                               &dummy, &dummy);
+ }
+
+ void helper_stlcx(CPUTriCoreState *env, uint32_t ea)
+ {
+-    tricore_store_context_lower(env, ea);
++    tricore_store_context_lower(env, ea, cpu_mmu_index(env_cpu(env), false));
+ }
+
+ void helper_stucx(CPUTriCoreState *env, uint32_t ea)
+ {
+-    tricore_store_context_upper(env, ea);
++    tricore_store_context_upper(env, ea, cpu_mmu_index(env_cpu(env), false));
+ }
+
+@@ -2923,9 +2930,9 @@ void helper_svlcx(CPUTriCoreState *env)
+          ((env->FCX & MASK_FCX_FCXO) << 6);
+     /* new_FCX = M(EA, word); */
+-    new_FCX = cpu_ldl_le_data(env, ea);
++    new_FCX = cpu_ldl_le_mmuidx_ra(env, ea, MMU_CSA_IDX, 0);
+     /* M(EA, 16 * word) = {PCXI, PSW, A[10], A[11], D[8], D[9], D[10], D[11],
+                            A[12], A[13], A[14], A[15], D[12], D[13], D[14],
+                            D[15]}; */
+-    tricore_store_context_lower(env, ea);
++    tricore_store_context_lower(env, ea, MMU_CSA_IDX);
+
+     /* PCXI.PCPN = ICR.CCPN; */
+@@ -2966,9 +2973,9 @@ void helper_svucx(CPUTriCoreState *env)
+          ((env->FCX & MASK_FCX_FCXO) << 6);
+     /* new_FCX = M(EA, word); */
+-    new_FCX = cpu_ldl_le_data(env, ea);
++    new_FCX = cpu_ldl_le_mmuidx_ra(env, ea, MMU_CSA_IDX, 0);
+     /* M(EA, 16 * word) = {PCXI, PSW, A[10], A[11], D[8], D[9], D[10], D[11],
+                            A[12], A[13], A[14], A[15], D[12], D[13], D[14],
+                            D[15]}; */
+-    tricore_store_context_upper(env, ea);
++    tricore_store_context_upper(env, ea, MMU_CSA_IDX);
+
+     /* PCXI.PCPN = ICR.CCPN; */
+@@ -3014,9 +3021,8 @@ void helper_rslcx(CPUTriCoreState *env)
+     /* {new_PCXI, A[11], A[10], A[11], D[8], D[9], D[10], D[11], A[12],
+         A[13], A[14], A[15], D[12], D[13], D[14], D[15]} = M(EA, 16 * word); */
+-    tricore_load_context_lower(env, ea, &env->gpr_a[11], &new_PCXI);
++    tricore_load_context_lower(env, ea,
++                               MMU_CSA_IDX, &env->gpr_a[11], &new_PCXI);
+     /* M(EA, word) = FCX; */
+-    cpu_stl_le_data(env, ea, env->FCX);
+-    /* M(EA, word) = FCX; */
+-    cpu_stl_le_data(env, ea, env->FCX);
++    cpu_stl_le_mmuidx_ra(env, ea, env->FCX, MMU_CSA_IDX, 0);
+     /* FCX[19: 0] = PCXI[19: 0]; */
+     env->FCX = (env->FCX & 0xfff00000) + (env->PCXI & 0x000fffff);

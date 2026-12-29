@@ -125,10 +125,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ARG QEMU_REPO=https://gitlab.com/linumiz/infineon/release/qemu-aurix.git
-ARG QEMU_BRANCH=release/ifx/tricore-2.0
+ARG QEMU_BRANCH=v2.0.0
 
+# Implicit CSA transfers must not use the interrupted thread's data TLB.
+COPY tricore-csa.patch /tmp/tricore-csa.patch
 RUN set -e && \
     git clone --depth=1 --branch "${QEMU_BRANCH}" "${QEMU_REPO}" /tmp/qemu-src && \
+    git -C /tmp/qemu-src apply /tmp/tricore-csa.patch && \
     sed -i \
         's/env->PSW |= MASK_PSW_IE;/env->PSW |= MASK_PSW_IE;\n    \/* TC1.6.1 HW resets in supervisor mode; QEMU defaults to user mode. *\/\n    env->PSW = (env->PSW \& ~MASK_PSW_IO) | (TRICORE_PRIV_SM << 10);/' \
         /tmp/qemu-src/target/tricore/cpu.c && \
