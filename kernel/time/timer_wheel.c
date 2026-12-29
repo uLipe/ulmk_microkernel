@@ -14,7 +14,6 @@
 #include <stdbool.h>
 #include <ulmk/microkernel.h>
 #include <kernel/include/ulmk_timer.h>
-#include <kernel/include/ulmk_percpu.h>
 
 struct timer_wheel {
 	sys_dlist_t buckets[ULMK_TIMER_LVL_DEPTH][ULMK_TIMER_LVL_SIZE];
@@ -26,12 +25,7 @@ struct timer_wheel {
 /* Only the IPC owner arms, cancels or expires a timeout. */
 static struct timer_wheel wheel;
 
-static struct timer_wheel *wheel_of(void)
-{
-	return &wheel;
-}
-
-static unsigned int calc_index(uint64_t expires, unsigned int lvl, uint64_t clk)
+static unsigned int expiry_bucket(uint64_t expires, unsigned int lvl)
 {
 	uint64_t idx;
 
@@ -41,40 +35,28 @@ static unsigned int calc_index(uint64_t expires, unsigned int lvl, uint64_t clk)
 	 */
 	expires = (expires + ULMK_TIMER_LVL_GRAN(lvl) - 1u) &
 		  ~(uint64_t)(ULMK_TIMER_LVL_GRAN(lvl) - 1u);
-	(void)clk;
 	idx = (expires >> ULMK_TIMER_LVL_SHIFT(lvl)) & ULMK_TIMER_LVL_MASK;
 	return (unsigned int)idx;
 }
 
-static unsigned int calc_wheel_index(uint64_t expires, uint64_t clk,
-				    unsigned int *bucket)
+static unsigned int level_for_delay(uint32_t delta_ticks)
 {
-	uint64_t delta = expires - clk;
 	unsigned int lvl;
 
-	if ((int64_t)delta < 0) {
-		*bucket = (unsigned int)(clk & ULMK_TIMER_LVL_MASK);
-		return 0u;
-	}
-
-	for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
-		uint64_t cutoff;
+	for (lvl = 0u; lvl + 1u < ULMK_TIMER_LVL_DEPTH; lvl++) {
+		uint32_t cutoff;
 
 		/*
 		 * Level n covers deltas < (LVL_SIZE << LVL_SHIFT(n)).
 		 * Level 0: < 64, level 1: < 512, … level 4: < 262144.
 		 */
-		cutoff = (uint64_t)ULMK_TIMER_LVL_SIZE <<
-			 ULMK_TIMER_LVL_SHIFT(lvl);
-		if (delta < cutoff) {
-			*bucket = calc_index(expires, lvl, clk);
+		cutoff = ULMK_TIMER_LVL_SIZE << ULMK_TIMER_LVL_SHIFT(lvl);
+		if (delta_ticks < cutoff) {
 			return lvl;
 		}
 	}
 
-	/* Should be rejected by ulmk_timer_add — park on outer level. */
-	*bucket = calc_index(expires, ULMK_TIMER_LVL_DEPTH - 1u, clk);
-	return ULMK_TIMER_LVL_DEPTH - 1u;
+	return lvl;
 }
 
 void ulmk_timer_init(void)
@@ -93,7 +75,6 @@ void ulmk_timer_init(void)
 
 int ulmk_timer_add(struct ulmk_timeout *to, uint32_t delta_ticks)
 {
-	struct timer_wheel *w;
 	unsigned int lvl;
 	unsigned int bucket;
 
@@ -104,15 +85,15 @@ int ulmk_timer_add(struct ulmk_timeout *to, uint32_t delta_ticks)
 	if (delta_ticks > ULMK_TIMER_TIMEOUT_MAX)
 		return ULMK_EINVAL;
 
-	w = wheel_of();
-
-	if (sys_dnode_is_linked(&to->node))
+	if (sys_dnode_is_linked(&to->node)) {
 		sys_dlist_remove(&to->node);
+	}
 
-	to->expires = w->clk + (uint64_t)delta_ticks;
-	lvl = calc_wheel_index(to->expires, w->clk, &bucket);
-	sys_dlist_append(&w->buckets[lvl][bucket], &to->node);
-	w->pending[lvl] |= (1ull << bucket);
+	to->expires = wheel.clk + delta_ticks;
+	lvl = level_for_delay(delta_ticks);
+	bucket = expiry_bucket(to->expires, lvl);
+	sys_dlist_append(&wheel.buckets[lvl][bucket], &to->node);
+	wheel.pending[lvl] |= (1ull << bucket);
 
 	return ULMK_OK;
 }
@@ -138,7 +119,7 @@ bool ulmk_timer_cancel(struct ulmk_timeout *to)
 
 uint64_t ulmk_timer_jiffies(void)
 {
-	return wheel_of()->clk;
+	return wheel.clk;
 }
 
 static void collect_bucket(struct timer_wheel *w, unsigned int lvl,
@@ -177,60 +158,30 @@ static void expire_list(sys_dlist_t *list)
 
 void ulmk_timer_run(void)
 {
-	struct timer_wheel *w;
 	sys_dlist_t pending;
 	unsigned int lvl;
 
 	sys_dlist_init(&pending);
 
-	w = wheel_of();
-
 	for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
 		uint64_t gran = ULMK_TIMER_LVL_GRAN(lvl);
 		unsigned int bucket;
 
-		/* Higher levels only fire on their coarser clock edge. */
-		if (lvl > 0u && (w->clk & (gran - 1u)) != 0u)
-			continue;
-
-		bucket = (unsigned int)((w->clk >> ULMK_TIMER_LVL_SHIFT(lvl)) &
-					ULMK_TIMER_LVL_MASK);
-		if ((w->pending[lvl] & (1ull << bucket)) == 0u)
-			continue;
-		collect_bucket(w, lvl, bucket, &pending);
+		/* Every coarser clock edge is also an edge of this level. */
+		if (wheel.clk & (gran - 1u)) {
+			break;
+		}
+		bucket = (wheel.clk >> ULMK_TIMER_LVL_SHIFT(lvl)) & ULMK_TIMER_LVL_MASK;
+		if (wheel.pending[lvl] & (1ull << bucket)) {
+			collect_bucket(&wheel, lvl, bucket, &pending);
+		}
 	}
 
 	expire_list(&pending);
-}
-
-static void wheel_advance_collect(struct timer_wheel *w, sys_dlist_t *pending)
-{
-	unsigned int lvl;
-
-	w->clk++;
-
-	for (lvl = 0u; lvl < ULMK_TIMER_LVL_DEPTH; lvl++) {
-		uint64_t gran = ULMK_TIMER_LVL_GRAN(lvl);
-		unsigned int bucket;
-
-		if (lvl > 0u && (w->clk & (gran - 1u)) != 0u)
-			continue;
-
-		bucket = (unsigned int)((w->clk >> ULMK_TIMER_LVL_SHIFT(lvl)) &
-				       ULMK_TIMER_LVL_MASK);
-		if ((w->pending[lvl] & (1ull << bucket)) == 0u)
-			continue;
-		collect_bucket(w, lvl, bucket, pending);
-	}
 }
 
 void ulmk_timer_tick(void)
 {
-	sys_dlist_t pending;
-
-	sys_dlist_init(&pending);
-
-	wheel_advance_collect(wheel_of(), &pending);
-
-	expire_list(&pending);
+	wheel.clk++;
+	ulmk_timer_run();
 }

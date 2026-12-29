@@ -192,6 +192,29 @@ static void test_readd_while_linked(void)
 	CHECK(g_fire_count == 1, "old slot did not double-fire");
 }
 
+static void test_coarse_edges(void)
+{
+	struct ulmk_timeout to;
+	unsigned int level;
+
+	for (level = 1u; level < ULMK_TIMER_LVL_DEPTH; level++) {
+		uint32_t delta = ULMK_TIMER_LVL_SIZE << ULMK_TIMER_LVL_SHIFT(level - 1u);
+		uint32_t edge = delta + ULMK_TIMER_LVL_GRAN(level);
+
+		reset();
+		sys_dnode_init(&to.node);
+		to.cb = fire_cb;
+		advance(1u);
+		CHECK(ulmk_timer_add(&to, delta) == ULMK_OK, "first delay in level");
+		advance(edge - 2u);
+		CHECK(!g_fire_count, "never fires before rounded edge");
+		advance(1u);
+		ulmk_timer_run();
+		CHECK(ulmk_timer_jiffies() == edge, "run does not advance time");
+		CHECK(g_fire_count == 1, "tick and run expire exactly once");
+	}
+}
+
 int main(void)
 {
 	printf("timer_unit:\n");
@@ -199,6 +222,7 @@ int main(void)
 	test_cancel();
 	test_overflow_einval();
 	test_level1_boundary();
+	test_coarse_edges();
 	test_batch_same_bucket();
 	test_zero_becomes_one();
 	test_cancel_peer_same_bucket();
