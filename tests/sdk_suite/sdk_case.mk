@@ -25,6 +25,11 @@ CC         := tricore-elf-gcc
 QEMU       := qemu-system-tricore
 MACHINE    := KIT_AURIX_TC397B_TRB
 QEMU_EXTRA :=
+# Both three-sleeper cases rearm a 1 ms STM compare. Host descheduling
+# between reading TIM0 and writing CMP0 must not advance the guest clock.
+ifneq ($(filter sleep sleep_timer,$(CASE_NAME)),)
+QEMU_EXTRA += -icount shift=4
+endif
 BOARD      := boards/qemu_tc3xx
 ARCH_FLAGS := -mcpu=tc39xx
 else ifeq ($(ARCH),riscv)
