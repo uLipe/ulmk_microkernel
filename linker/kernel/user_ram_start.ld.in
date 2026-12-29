@@ -30,4 +30,5 @@
         *(.data .data.* .sdata .sdata.*)
         . = ALIGN(8);
         _ulmk_user_data_end = .;
-    } > KERNEL_RAM AT > KERNEL_FLASH
+    } > KERNEL_RAM
+      /* FLASH_LMA */ AT > KERNEL_FLASH

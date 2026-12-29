@@ -25,7 +25,8 @@
         *libulmk_kernel.a:(.sdata .sdata.*)
         . = ALIGN(4);
         _ulmk_kernel_data_end = .;
-    } > KERNEL_RAM AT > KERNEL_FLASH
+    } > KERNEL_RAM
+      /* FLASH_LMA */ AT > KERNEL_FLASH
 
     .kernel_bss (NOLOAD) : ALIGN(4) {
         _ulmk_kernel_bss_start = .;

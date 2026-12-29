@@ -54,10 +54,20 @@ def parse_flags(chip_memory_ld: str) -> dict:
     """Extract HAVE_* flag values from the chip memory.ld as integers."""
     flags = {}
     for name in ("HAVE_CSA", "HAVE_CSA_CPU1", "HAVE_CSA_CPU2",
-                 "HAVE_SMALL_DATA", "HAVE_BMHD"):
+                 "HAVE_SMALL_DATA", "HAVE_BMHD", "HAVE_IN_PLACE_DATA"):
         m = re.search(rf"^\s*{name}\s*=\s*(\d+)\s*;", chip_memory_ld, re.MULTILINE)
         flags[name] = int(m.group(1)) if m else 0
     return flags
+
+
+def data_fragment(path: str, flags: dict) -> str:
+    # Keep the fragments valid for direct ld INCLUDE. An ELF loader that
+    # writes RAM itself needs no separate flash load image for these sections.
+    content = read_fragment(path)
+    if flags["HAVE_IN_PLACE_DATA"]:
+        return "".join(line for line in content.splitlines(keepends=True)
+                       if not line.lstrip().startswith("/* FLASH_LMA */"))
+    return content
 
 
 def main():
@@ -175,7 +185,7 @@ def main():
     if os.path.exists(kd):
         out.append(read_fragment(kd))
     else:
-        out.append(read_fragment(os.path.join(args.kernel_dir, "kernel_data.ld.in")))
+        out.append(data_fragment(os.path.join(args.kernel_dir, "kernel_data.ld.in"), flags))
 
 
     # 4i. Kernel stacks
@@ -193,7 +203,7 @@ def main():
     out.append(read_fragment(os.path.join(args.kernel_dir, "kernel_ram_end.ld.in")))
 
     # 4m. Start of userspace static RAM (domains/stacks/pool must follow)
-    out.append(read_fragment(os.path.join(args.kernel_dir, "user_ram_start.ld.in")))
+    out.append(data_fragment(os.path.join(args.kernel_dir, "user_ram_start.ld.in"), flags))
 
     # 4n. Per-domain data snippets (includes auto-registered component domains)
     domain_snippet = os.path.join(args.snippets, "domain_data.ld.in")
