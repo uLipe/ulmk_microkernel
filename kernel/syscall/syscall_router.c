@@ -9,8 +9,7 @@
  * syscall number and up to four arguments from arch registers before
  * reaching this function.
  *
- * Privilege enforcement: syscalls marked "IO >= 1" are gated here by
- * checking the current thread's privilege.  ULMK_PRIV_DRIVER = 1.
+ * Driver privilege and delegated capabilities are independent requirements.
  */
 
 #include <stdint.h>
@@ -28,28 +27,40 @@
 #include <ulmk/board.h>
 #endif
 
-/* Shorthand: fetch caller's privilege from the scheduler. */
-static inline ulmk_privilege_t _caller_priv(void)
+static ulmk_privilege_t caller_privilege(void)
 {
-	ulmk_thread_t *t = ulmk_sched_current();
-	return t ? t->privilege : ULMK_PRIV_USER;
+	const ulmk_thread_t *caller = ulmk_sched_current();
+
+	return caller ? caller->privilege : ULMK_PRIV_USER;
 }
 
-#define REQUIRE_DRIVER(ret) \
+#define REQUIRE_DRIVER() \
 	do { \
-		if (_caller_priv() < ULMK_PRIV_DRIVER) \
+		if (caller_privilege() < ULMK_PRIV_DRIVER) { \
 			return (uint32_t)(int32_t)ULMK_EPERM; \
+		} \
 	} while (0)
 
 /* Capability check — caller must hold @cap in cap_flags */
 #define REQUIRE_CAP(cap) \
 	do { \
-		ulmk_thread_t *_t = ulmk_sched_current(); \
-		if (!_t || !(_t->cap_flags & (cap))) \
+		const ulmk_thread_t *caller = ulmk_sched_current(); \
+		if (!caller || !(caller->cap_flags & (cap))) { \
 			return (uint32_t)(int32_t)ULMK_EPERM; \
+		} \
 	} while (0)
 
 #if ULMK_CONFIG_ENABLE_SMP
+/* This predicate runs on every syscall, including those local to the CPU. */
+static inline __attribute__((always_inline))
+bool requires_ipc_owner(uint32_t nr)
+{
+	return (nr >= ULMK_SYS_EP_CREATE && nr <= ULMK_SYS_EP_DESTROY) ||
+	       (nr >= ULMK_SYS_NOTIF_CREATE && nr <= ULMK_SYS_NOTIF_WAIT_TIMEOUT) ||
+	       nr == ULMK_SYS_EP_CALL_TIMEOUT || nr == ULMK_SYS_SLEEP ||
+	       nr == ULMK_SYS_SLEEP_CANCEL;
+}
+
 struct ipc_request {
 	ulmk_thread_t *caller;
 	uint32_t nr;
@@ -89,19 +100,17 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 			   uint32_t a0, uint32_t a1,
 			   uint32_t a2, uint32_t a3)
 {
-	if (nr == 0 || nr >= ULMK_SYS_MAX)
+	if (nr == 0 || nr >= ULMK_SYS_MAX) {
 		return (uint32_t)(int32_t)ULMK_EINVAL;
+	}
 
 	/* Attach callbacks must not nest into the syscall router. */
-	if (ulmk_irq_in_attach())
+	if (ulmk_percpu()->in_irq_attach) {
 		return (uint32_t)(int32_t)ULMK_EPERM;
+	}
 
 #if ULMK_CONFIG_ENABLE_SMP
-	/* Both arms of recv_or_notif and their timers share a single owner. */
-	if (((nr >= ULMK_SYS_EP_CREATE && nr <= ULMK_SYS_EP_DESTROY) ||
-	     (nr >= ULMK_SYS_NOTIF_CREATE && nr <= ULMK_SYS_NOTIF_WAIT_TIMEOUT) ||
-	     nr == ULMK_SYS_EP_CALL_TIMEOUT || nr == ULMK_SYS_SLEEP ||
-	     nr == ULMK_SYS_SLEEP_CANCEL) && ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
+	if (requires_ipc_owner(nr) && ulmk_arch_cpu_id() != ULMK_IPC_CPU) {
 		return ulmk_ipc_forward(nr, a0, a1, a2, a3);
 	}
 #endif
@@ -127,7 +136,7 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 		return ulmk_kern_mem_revoke(a0, a1);
 
 	case ULMK_SYS_DCACHE_CLEAN:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 #if ULMK_ARCH_HAS_CACHE
 		ulmk_arch_dcache_clean((void *)(uintptr_t)a0, (size_t)a1);
 		return (uint32_t)(int32_t)ULMK_OK;
@@ -136,7 +145,7 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 #endif
 
 	case ULMK_SYS_DCACHE_INVALIDATE:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 #if ULMK_ARCH_HAS_CACHE
 		ulmk_arch_dcache_invalidate((void *)(uintptr_t)a0, (size_t)a1);
 		return (uint32_t)(int32_t)ULMK_OK;
@@ -145,7 +154,7 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 #endif
 
 	case ULMK_SYS_DCACHE_CLEAN_INV:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 #if ULMK_ARCH_HAS_CACHE
 		ulmk_arch_dcache_clean_invalidate((void *)(uintptr_t)a0,
 						  (size_t)a1);
@@ -174,7 +183,7 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 		return ulmk_kern_ep_call_timeout(a0, a1, a2);
 
 	case ULMK_SYS_TICK_START:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_tick_start();
 
 	/* ── Thread query (any privilege) ────────────────────────────── */
@@ -233,24 +242,24 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 
 	/* ── IRQ (requires ULMK_PRIV_DRIVER) ──────────────────────────── */
 	case ULMK_SYS_IRQ_BIND:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_bind(a0, a1, a2);
 
 	case ULMK_SYS_IRQ_ENABLE:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_irq_enable(a0);
 
 	case ULMK_SYS_IRQ_DISABLE:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_irq_disable(a0);
 
 	case ULMK_SYS_IRQ_ACK:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_irq_ack(a0);
 
 	case ULMK_SYS_IRQ_BIND_HW:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_bind_hw(a0, a1, a2, a3);
 
@@ -258,7 +267,7 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 	case ULMK_SYS_IRQ_KICK: {
 		ulmk_irq_binding_t *binding;
 
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		if (!ulmk_sched_current()->owns_irq_pair) {
 			return (uint32_t)(int32_t)ULMK_EPERM;
@@ -273,54 +282,54 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 #endif
 
 	case ULMK_SYS_IRQ_ATTACH:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_attach(a0, a1, a2);
 
 	case ULMK_SYS_IRQ_ATTACH_HW:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_attach_hw(a0, a1, a2, a3);
 
 	case ULMK_SYS_IRQ_DETACH:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_detach(a0);
 
-	/* ── Thread management (requires IO >= 1 / ULMK_PRIV_DRIVER) ─── */
+	/* ── Thread management (requires ULMK_PRIV_DRIVER) ──────────── */
 	case ULMK_SYS_THREAD_SPAWN:
 		/*
 		 * Return ULMK_EPERM (negative) in the TID word on gate
 		 * failure — sdk_suite/silicon_cap_neg check tid_is_eperm().
 		 */
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_SPAWN);
 		return ulmk_kern_thread_spawn(a0);
 
 	case ULMK_SYS_THREAD_KILL:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_KILL);
 		return ulmk_kern_thread_kill(a0);
 
 	case ULMK_SYS_THREAD_SUSPEND:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_thread_suspend(a0);
 
 	case ULMK_SYS_THREAD_RESUME:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_thread_resume(a0);
 
 	case ULMK_SYS_THREAD_SET_PRIO:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_thread_set_prio(a0, a1);
 
 	case ULMK_SYS_THREAD_GET_PRIO:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		return ulmk_kern_thread_get_prio(a0);
 
 	/* ── Capability management (requires ULMK_CAP_GRANT_CAP) ───────── */
 	case ULMK_SYS_PROC_GRANT_CAP:
-		REQUIRE_DRIVER(a0);
+		REQUIRE_DRIVER();
 		REQUIRE_CAP(ULMK_CAP_GRANT_CAP);
 		return ulmk_kern_cap_grant(a0, a1);
 

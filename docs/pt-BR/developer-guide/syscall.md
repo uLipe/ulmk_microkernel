@@ -44,7 +44,9 @@ usados pela implementação.
 ## Acompanhe as duas saídas
 
 Em [notif.c](../../../kernel/notif/notif.c), `notif_wait_timeout_impl`
-valida o prazo e os argumentos antes de procurar os bits de interesse.
+converte o prazo de milissegundos para ticks uma única vez. Zero milissegundos
+equivale a um tick. Um prazo fora do intervalo falha antes de consumir os bits
+pendentes. A partir daí, esperas com e sem prazo seguem o mesmo registro.
 
 * **O sinal já chegou.** Se `n` contém `0x5`, a máscara `0x1` consome só
   o bit 0. O servidor recebe `bits = 1`; o bit 2 continua pendente. Não
@@ -52,7 +54,7 @@ valida o prazo e os argumentos antes de procurar os bits de interesse.
 * **O sinal ainda não chegou.** A função guarda a máscara e
   `notif_bits_outptr` no TCB, marca a thread como `BLOCKED`, registra quem
   espera e confere os bits de novo. Se nenhum corresponder à máscara,
-  `ulmk_timeout_arm` insere o prazo da thread na
+  `ulmk_timeout_arm_ticks` insere o prazo da thread na
   [roda de temporizadores](../../../kernel/time/timer_wheel.c). A função
   já pode retornar zero sem escrever em `bits`.
 

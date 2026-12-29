@@ -42,13 +42,15 @@ the ABI words to the types used by the implementation.
 ## Follow the two outputs
 
 In [notif.c](../../../kernel/notif/notif.c), `notif_wait_timeout_impl`
-checks the timeout and arguments before looking for matching bits.
+converts the delay from milliseconds to ticks once. Zero milliseconds means
+one tick. An out-of-range delay fails before any pending bits are consumed.
+Timed and untimed waits then follow the same registration path.
 
 * **Already signalled.** If `n` holds `0x5`, mask `0x1` consumes only bit 0.
   The server gets `bits = 1`; bit 2 stays pending. There is no timer to cancel.
 * **Not yet signalled.** The handler records the mask and `notif_bits_outptr`
   in the TCB, marks it `BLOCKED`, registers the waiter and rechecks the bits.
-  If still unmatched, `ulmk_timeout_arm` puts the thread's timeout on the
+  If still unmatched, `ulmk_timeout_arm_ticks` puts the thread's timeout on the
   [timer wheel](../../../kernel/time/timer_wheel.c). The handler can now
   return zero without writing `bits`.
 
