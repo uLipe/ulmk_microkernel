@@ -1078,12 +1078,13 @@ uint32_t ulmk_arch_atomic_cas(volatile uint32_t *ptr,
 		old = (uint32_t)reg64;
 	}
 #else
-	/* UP: DISABLE/ENABLE is enough (ISR preemption only). */
-	__asm__ __volatile__("disable" ::: "memory");
+	ulmk_arch_irq_key_t key = ulmk_arch_cpu_irq_save();
+
 	old = *ptr;
-	if (old == expected)
+	if (old == expected) {
 		*ptr = desired;
-	__asm__ __volatile__("enable" ::: "memory");
+	}
+	ulmk_arch_cpu_irq_restore(key);
 #endif
 	return old;
 }

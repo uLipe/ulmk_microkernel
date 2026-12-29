@@ -30,7 +30,15 @@ void csa_ctx_run_early(void)
 {
 	volatile uint32_t *lower;
 	uint32_t link;
+	uint32_t word = 0u;
+	ulmk_arch_irq_key_t key;
 
+	key = ulmk_arch_cpu_irq_save();
+	if (ulmk_arch_atomic_cas(&word, 0u, 1u) != 0u || word != 1u ||
+	    ulmk_arch_cpu_irq_save() != key) {
+		ulmk_printk("ctx_early_tricore: masked CAS — FAIL\n");
+		return;
+	}
 	g_ctx_early_result = 0u;
 
 	ulmk_arch_ctx_init(&g_ctx_worker,

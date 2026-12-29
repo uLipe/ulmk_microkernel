@@ -332,7 +332,6 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 #endif
 
 	ulmk_arch_mpu_init();
-	ulmk_arch_cpu_irq_enable();
 
 	ulmk_heap_init((uintptr_t)_ulmk_user_pool_start,
 		     (uintptr_t)_ulmk_user_pool_end - (uintptr_t)_ulmk_user_pool_start);
