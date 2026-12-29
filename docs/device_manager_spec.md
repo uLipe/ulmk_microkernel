@@ -54,7 +54,10 @@ int ulmk_dev_unregister(const char *path);
 ```
 
 Initialize once from root. A ready manager returns `ULMK_OK` again;
-allocation failure returns `ULMK_ENOMEM`. Supply the **adapter's actual TID**:
+allocation failure returns `ULMK_ENOMEM`. If thread creation fails, the
+manager releases its endpoint and clears the handle so root can retry.
+If cleanup itself fails, initialization returns that error.
+Supply the **adapter's actual TID**:
 it is the target for memory grants, not necessarily the hardware driver's TID.
 
 The [registry](../components/ulmk_device_manager/src/registry.c) holds
@@ -68,6 +71,18 @@ An absent name on lookup or removal returns `ULMK_ESRCH`.
 Serialize registration: the client sends `PATH` with the name inline, then
 `REGISTER` with the four attributes. The manager has one pending path and
 checks the sender. Another registration between the two calls can displace it.
+Only the matching sender consumes the path, even if insertion fails.
+
+Registry labels are local to the manager endpoint. Replies have label zero
+and a signed status in `words[0]`. The name uses the same low-byte-first
+encoding as inline device data.
+
+| Registry label | Request | Successful reply after status |
+|---|---|---|
+| `PATH` (4) | Name in `words[1..5]` | — |
+| `REGISTER` (1) | Endpoint, TID, class, instance in `words[0..3]` | — |
+| `LOOKUP` (3) | Name in `words[1..5]` | Endpoint, TID, class, instance in `words[1..4]` |
+| `UNREGISTER` (2) | Name in `words[1..5]` | — |
 
 ### Client
 
@@ -95,7 +110,8 @@ the result. An IPC failure is returned directly. On successful transport:
 
 With an open handle, zero-length `read` and `write` return 0 without IPC.
 For `submit` and `wait`, `(NULL, 0)` sends an actual request without data.
-Use a valid buffer for nonzero lengths.
+For compatibility `wait` also treats a null buffer with a nonzero length as
+a bufferless request. Use `(NULL, 0)` to express that intent.
 
 For example, after registering the [SDK echo device](../tests/sdk_suite/device_manager/root_thread.c),
 its ping ioctl returns a value in the second word:
@@ -136,6 +152,11 @@ if they only return success. `read` and `write` also receive a `flags` word
 (`ULMK_DEV_F_INLINE` or zero); `submit` and `wait` do not. Never retain a
 pointer to the loop's temporary inline buffer after returning.
 
+Both the registry and the adapter keep `recv`/`reply` in their transport
+loops. Dispatch reuses the received message for the reply; only `ioctl`
+preserves the input words for in-place updates. The adapter must return
+the number of bytes actually produced by `read` or `wait`, at most `len`.
+
 ### Message layout
 
 `ULMK_DEV_REQ_` labels are `OPEN` 1, `CLOSE` 2, `READ` 3, `WRITE` 4,
@@ -153,6 +174,13 @@ status followed by the data. Class ioctl labels start at `ULMK_DEV_REQ_IOCTL`
 (0x40). The client zero-fills unused words; the callback receives **six**
 words, not the caller's `nargs`. On success set `args[0]` to the intended
 return value, then fill outputs. A callback error overrides word 0.
+
+For `READ`/`WAIT`, the client first checks for signed errors −16 through −1.
+Otherwise it takes the low 16 bits as the count. It copies inline data for
+a short request even if the reply flag is missing, or for a flagged reply
+to a larger request. Both copy and return count are then limited to the
+smaller of the requested length and 20. An unflagged grant reply returns
+the low 16 bits without clipping. Other operations use the full status word.
 
 ### Shared buffers
 
@@ -212,8 +240,8 @@ static void dm_server(void *arg)
 ```
 
 For a hardware example see `tc275_lite/drivers/adc_dm/src/server.c` in the
-external `ulmk_boards` tree. For a board-independent example the SDK case
-implements the wire protocol directly, without `ulmk_dev_serve`.
+external `ulmk_boards` tree. The SDK case uses `ulmk_dev_serve` for echo.
+Its display and input servers implement the wire protocol independently.
 
 ## 6. Enabling in a build
 
@@ -225,7 +253,9 @@ enables it and ships `include/component/ulmk_device_manager/ulmk_device.h`
 and `lib/libulmk_comp_ulmk_device_manager_<tag>.a`. Add that include
 directory and put the archive in the SDK link group. Supply class headers
 separately. The [SDK case Makefile](../tests/sdk_suite/device_manager/Makefile)
-compiles registry and client sources directly and can use test-only headers.
+links the packaged component and falls back to test-only class headers when
+the application tree is absent. [Unit tests](../tests/device_manager_unit/)
+exercise both server loops with mock IPC and independent message vectors.
 
 ## 7. Related docs
 

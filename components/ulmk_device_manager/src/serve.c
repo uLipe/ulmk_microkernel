@@ -1,209 +1,108 @@
 /* SPDX-License-Identifier: MIT */
-#include <stdbool.h>
 #include <stddef.h>
-#include <string.h>
 #include "device_internal.h"
 
-#ifndef UL_UNIT_TEST
-
-static void pack_inline_reply(ulmk_msg_t *reply, const void *buf, size_t len)
+static int dispatch_buffer(const struct ulmk_dev_ops *ops, void *ctx,
+			   uint32_t op, ulmk_msg_t *msg)
 {
-	const uint8_t *p = (const uint8_t *)buf;
-	uint32_t i;
-	uint32_t w;
+	uint8_t data[ULMK_DEV_INLINE_BYTES] = { 0 };
+	uint32_t first = msg->words[0];
+	uint32_t flags = 0u;
+	uint32_t len;
+	void *buf;
+	int rc;
 
-	reply->words[0] = (uint32_t)len | (ULMK_DEV_F_INLINE << 16);
-	reply->words[1] = 0u;
-	reply->words[2] = 0u;
-	reply->words[3] = 0u;
-	reply->words[4] = 0u;
-	reply->words[5] = 0u;
-	for (i = 0u; i < len && i < ULMK_DEV_INLINE_BYTES; i++) {
-		w = i / 4u;
-		reply->words[1u + w] |= ((uint32_t)p[i]) << ((i % 4u) * 8u);
+	/* A zero WAIT is bufferless even with the request flag set. */
+	if (!first && op == ULMK_DEV_REQ_WAIT) {
+		buf = NULL;
+		len = 0u;
+	} else if (msg->label & ULMK_DEV_REQ_F_INLINE) {
+		flags = ULMK_DEV_F_INLINE;
+		len = dev_inline_len(first & DEV_COUNT_MASK);
+		buf = data;
+		if (op == ULMK_DEV_REQ_WRITE || op == ULMK_DEV_REQ_SUBMIT) {
+			dev_unpack_inline(msg, data, len);
+		}
+	} else {
+		buf = (void *)(uintptr_t)first;
+		len = !first && op == ULMK_DEV_REQ_SUBMIT ? 0u : msg->words[1];
 	}
+
+	*msg = (ulmk_msg_t){ 0 };
+	switch (op) {
+	case ULMK_DEV_REQ_WRITE:
+		return ops->write ? ops->write(ctx, buf, len, flags) : ULMK_ENOTSUP;
+	case ULMK_DEV_REQ_SUBMIT:
+		return ops->submit ? ops->submit(ctx, buf, len) : ULMK_ENOTSUP;
+	case ULMK_DEV_REQ_READ:
+		rc = ops->read ? ops->read(ctx, buf, len, flags) : ULMK_ENOTSUP;
+		break;
+	case ULMK_DEV_REQ_WAIT:
+		rc = ops->wait ? ops->wait(ctx, buf, len) : ULMK_ENOTSUP;
+		break;
+	default:
+		return ULMK_ENOTSUP;
+	}
+	if (flags && rc >= 0) {
+		/* Preserve the reported count, but never send beyond the request. */
+		dev_pack_inline(msg, data, (uint32_t)rc < len ? (uint32_t)rc : len);
+		return rc | DEV_REPLY_INLINE;
+	}
+	return rc;
 }
 
-static void unpack_inline_req(const ulmk_msg_t *msg, void *buf, size_t len)
+/* Reuse the request as the reply. Only ioctl keeps all six input words. */
+static int dispatch(const struct ulmk_dev_ops *ops, void *ctx, ulmk_msg_t *msg)
 {
-	uint8_t *p = (uint8_t *)buf;
-	uint32_t i;
-	uint32_t w;
+	uint32_t op = msg->label & ~ULMK_DEV_REQ_F_INLINE;
+	uint32_t nout;
+	int rc;
 
-	for (i = 0u; i < len && i < ULMK_DEV_INLINE_BYTES; i++) {
-		w = i / 4u;
-		p[i] = (uint8_t)((msg->words[1u + w] >> ((i % 4u) * 8u)) &
-				 0xFFu);
+	switch (op) {
+	case ULMK_DEV_REQ_OPEN:
+		rc = ops->open ? ops->open(ctx) : ULMK_ENOTSUP;
+		break;
+	case ULMK_DEV_REQ_CLOSE:
+		rc = ops->close ? ops->close(ctx) : ULMK_ENOTSUP;
+		break;
+	case ULMK_DEV_REQ_INFO:
+		nout = msg->words[0];
+		if (nout > DEV_PAYLOAD_WORDS) {
+			nout = DEV_PAYLOAD_WORDS;
+		}
+		*msg = (ulmk_msg_t){ 0 };
+		return ops->info ? ops->info(ctx, msg->words + 1, nout) : ULMK_ENOTSUP;
+	case ULMK_DEV_REQ_WRITE:
+	case ULMK_DEV_REQ_READ:
+	case ULMK_DEV_REQ_SUBMIT:
+	case ULMK_DEV_REQ_WAIT:
+		return dispatch_buffer(ops, ctx, op, msg);
+	default:
+		if (op < ULMK_DEV_REQ_IOCTL || !ops->ioctl) {
+			rc = ULMK_ENOTSUP;
+			break;
+		}
+		msg->label = 0u;
+		rc = ops->ioctl(ctx, op, msg->words, ULMK_MSG_WORDS);
+		return rc == ULMK_OK ? dev_status(msg) : rc;
 	}
+	*msg = (ulmk_msg_t){ 0 };
+	return rc;
 }
 
 void ulmk_dev_serve(ulmk_ep_t ep, const struct ulmk_dev_ops *ops, void *ctx)
 {
 	ulmk_msg_t msg;
-	ulmk_msg_t reply;
 	ulmk_tid_t sender;
-	int rc;
-	uint32_t len;
-	uint8_t inline_buf[ULMK_DEV_INLINE_BYTES];
-	void *buf;
-	uint32_t args[6];
-	uint32_t i;
-	uint32_t op;
-	bool inl;
 
-	if (ep == ULMK_EP_INVALID || !ops)
+	if (ep == ULMK_EP_INVALID || !ops) {
 		return;
-
+	}
 	for (;;) {
-		if (ulmk_ep_recv(ep, &msg, &sender) != ULMK_OK)
+		if (ulmk_ep_recv(ep, &msg, &sender) != ULMK_OK) {
 			continue;
-
-		reply.label = 0u;
-		for (i = 0u; i < 6u; i++)
-			reply.words[i] = 0u;
-		reply.words[0] = (uint32_t)(int32_t)ULMK_EINVAL;
-
-		op = msg.label & ~ULMK_DEV_REQ_F_INLINE;
-		inl = (msg.label & ULMK_DEV_REQ_F_INLINE) != 0u;
-
-		switch (op) {
-		case ULMK_DEV_REQ_OPEN:
-			rc = ops->open ? ops->open(ctx) : ULMK_ENOTSUP;
-			reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
-
-		case ULMK_DEV_REQ_CLOSE:
-			rc = ops->close ? ops->close(ctx) : ULMK_ENOTSUP;
-			reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
-
-		case ULMK_DEV_REQ_WRITE:
-			if (!ops->write) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			if (inl) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > ULMK_DEV_INLINE_BYTES)
-					len = ULMK_DEV_INLINE_BYTES;
-				unpack_inline_req(&msg, inline_buf, len);
-				rc = ops->write(ctx, inline_buf, len,
-						ULMK_DEV_F_INLINE);
-			} else {
-				buf = (void *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				rc = ops->write(ctx, buf, len, 0u);
-			}
-			reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
-
-		case ULMK_DEV_REQ_READ:
-			if (!ops->read) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			if (inl) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > ULMK_DEV_INLINE_BYTES)
-					len = ULMK_DEV_INLINE_BYTES;
-				rc = ops->read(ctx, inline_buf, len,
-					       ULMK_DEV_F_INLINE);
-				if (rc < 0) {
-					reply.words[0] = (uint32_t)(int32_t)rc;
-				} else {
-					pack_inline_reply(&reply, inline_buf,
-							  (size_t)rc);
-				}
-			} else {
-				buf = (void *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				rc = ops->read(ctx, buf, len, 0u);
-				reply.words[0] = (uint32_t)(int32_t)rc;
-			}
-			break;
-
-		case ULMK_DEV_REQ_INFO:
-			if (!ops->info) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			len = msg.words[0];
-			if (len > 5u)
-				len = 5u;
-			rc = ops->info(ctx, &reply.words[1], len);
-			reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
-
-		case ULMK_DEV_REQ_SUBMIT:
-			if (!ops->submit) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			if (inl) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > ULMK_DEV_INLINE_BYTES)
-					len = ULMK_DEV_INLINE_BYTES;
-				unpack_inline_req(&msg, inline_buf, len);
-				rc = ops->submit(ctx, inline_buf, len);
-			} else if (msg.words[0] == 0u) {
-				rc = ops->submit(ctx, NULL, 0u);
-			} else {
-				buf = (void *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				rc = ops->submit(ctx, buf, len);
-			}
-			reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
-
-		case ULMK_DEV_REQ_WAIT:
-			if (!ops->wait) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			if (msg.words[0] == 0u) {
-				rc = ops->wait(ctx, NULL, 0u);
-				reply.words[0] = (uint32_t)(int32_t)rc;
-			} else if (inl) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > ULMK_DEV_INLINE_BYTES)
-					len = ULMK_DEV_INLINE_BYTES;
-				rc = ops->wait(ctx, inline_buf, len);
-				if (rc < 0) {
-					reply.words[0] = (uint32_t)(int32_t)rc;
-				} else {
-					pack_inline_reply(&reply, inline_buf,
-							  (size_t)rc);
-				}
-			} else {
-				buf = (void *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				rc = ops->wait(ctx, buf, len);
-				reply.words[0] = (uint32_t)(int32_t)rc;
-			}
-			break;
-
-		default:
-			/*
-			 * Class ioctl codes are labels >= ULMK_DEV_REQ_IOCTL
-			 * (client sets msg.label = req).  Handler fills
-			 * args[0]=rc and optional out args.
-			 */
-			if (op < ULMK_DEV_REQ_IOCTL || !ops->ioctl) {
-				reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-				break;
-			}
-			for (i = 0u; i < 6u; i++)
-				args[i] = msg.words[i];
-			rc = ops->ioctl(ctx, op, args, 6u);
-			for (i = 0u; i < 6u; i++)
-				reply.words[i] = args[i];
-			if (rc != ULMK_OK)
-				reply.words[0] = (uint32_t)(int32_t)rc;
-			break;
 		}
-
-		(void)ulmk_ep_reply(sender, &reply);
+		msg.words[0] = (uint32_t)dispatch(ops, ctx, &msg);
+		(void)ulmk_ep_reply(sender, &msg);
 	}
 }
-
-#endif /* !UL_UNIT_TEST */

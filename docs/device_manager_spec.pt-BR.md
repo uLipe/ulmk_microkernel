@@ -55,7 +55,10 @@ int ulmk_dev_unregister(const char *path);
 ```
 
 Inicialize uma vez pela raiz. Se já estiver pronto, o gerenciador volta a
-retornar `ULMK_OK`; falha de alocação retorna `ULMK_ENOMEM`. Informe o
+retornar `ULMK_OK`; falha de alocação retorna `ULMK_ENOMEM`. Se a criação
+da thread falhar, o gerenciador libera o endpoint e invalida o handle para
+que a raiz possa tentar novamente. Se a própria liberação falhar, a
+inicialização retorna esse erro. Informe o
 **TID real do adaptador**: ele recebe os grants de memória e não é
 necessariamente o TID do driver de hardware.
 
@@ -71,6 +74,18 @@ Serialize os registros: o cliente envia `PATH` com o nome na mensagem e
 depois `REGISTER` com os quatro atributos. O gerenciador guarda um único
 caminho pendente e verifica o remetente. Outro registro entre as chamadas
 pode substituir esse caminho.
+Só o remetente correspondente consome o caminho, mesmo se a inserção falhar.
+
+Os rótulos do registro são locais ao endpoint do gerenciador. As respostas
+têm rótulo zero e status com sinal em `words[0]`. O nome usa a mesma
+codificação dos dados inline, com o byte menos significativo primeiro.
+
+| Rótulo do registro | Requisição | Resposta de sucesso após o status |
+|---|---|---|
+| `PATH` (4) | Nome em `words[1..5]` | — |
+| `REGISTER` (1) | Endpoint, TID, classe e instância em `words[0..3]` | — |
+| `LOOKUP` (3) | Nome em `words[1..5]` | Endpoint, TID, classe e instância em `words[1..4]` |
+| `UNREGISTER` (2) | Nome em `words[1..5]` | — |
 
 ### Cliente
 
@@ -99,7 +114,8 @@ Quando o transporte funciona:
 
 Com handle aberto, `read` e `write` de tamanho zero retornam 0 sem IPC.
 Em `submit` e `wait`, `(NULL, 0)` envia uma requisição sem dados.
-Para tamanhos positivos, forneça um buffer válido.
+Por compatibilidade, `wait` também trata um buffer nulo com tamanho positivo
+como pedido sem dados. Use `(NULL, 0)` para indicar essa intenção.
 
 Por exemplo, depois de registrar o [dispositivo de eco do SDK](../tests/sdk_suite/device_manager/root_thread.c),
 o ioctl de ping devolve um valor na segunda palavra:
@@ -140,6 +156,11 @@ responde. A ausência de callback resulta em `ULMK_ENOTSUP`, inclusive para
 `write` recebem também `flags` (`ULMK_DEV_F_INLINE` ou zero); `submit` e
 `wait` não. Não guarde o ponteiro do buffer inline temporário após o retorno.
 
+No registro e no adaptador, `recv` e `reply` ficam nos laços de transporte.
+O despacho reutiliza a mensagem recebida para responder. Só `ioctl` preserva
+as palavras de entrada para atualização no próprio buffer. Em `read` e `wait`,
+o adaptador deve retornar a quantidade de bytes produzidos, no máximo `len`.
+
 ### Formato das mensagens
 
 Os rótulos `ULMK_DEV_REQ_` são `OPEN` 1, `CLOSE` 2, `READ` 3, `WRITE` 4,
@@ -158,6 +179,14 @@ pelo status seguido dos dados. Os ioctls de classe começam em
 callback recebe **seis** palavras, não o `nargs` do chamador. Em caso de
 sucesso, escreva o retorno pretendido em `args[0]` e preencha as saídas.
 Um erro do callback substitui a palavra 0.
+
+Em `READ`/`WAIT`, o cliente verifica primeiro os erros com sinal de −16 a −1.
+Nos demais casos, usa os 16 bits inferiores como contagem. Copia dados
+inline para pedidos curtos mesmo se faltar o flag na resposta, ou para
+pedidos maiores quando a resposta trouxer o flag. Nesses casos, limita a
+cópia e o retorno ao menor valor entre o tamanho pedido e 20. Para grants
+sem flag na resposta, retorna os 16 bits inferiores sem esse limite.
+As outras operações usam a palavra de status inteira.
 
 ### Buffers compartilhados
 
@@ -218,8 +247,8 @@ static void dm_server(void *arg)
 ```
 
 Para um exemplo em hardware, veja `tc275_lite/drivers/adc_dm/src/server.c`
-na árvore externa `ulmk_boards`. Já o caso do SDK implementa o protocolo
-diretamente, sem `ulmk_dev_serve` nem dependência de hardware específico.
+na árvore externa `ulmk_boards`. O caso do SDK usa `ulmk_dev_serve` no eco.
+Os servidores de display e input implementam o protocolo de forma independente.
 
 ## 6. Habilitação no build
 
@@ -231,8 +260,10 @@ habilita o componente e distribui `include/component/ulmk_device_manager/ulmk_de
 e `lib/libulmk_comp_ulmk_device_manager_<tag>.a`. Adicione o diretório de
 inclusão e coloque a biblioteca no grupo de linkedição do SDK. Forneça os
 cabeçalhos de classe separadamente. O [Makefile do caso do SDK](../tests/sdk_suite/device_manager/Makefile)
-compila os fontes do registro e do cliente diretamente e pode usar cabeçalhos
-exclusivos de teste.
+vincula o componente empacotado e usa cabeçalhos de classe de teste quando
+falta a árvore de aplicações. Os [testes unitários](../tests/device_manager_unit/)
+exercitam os dois laços servidores com IPC simulado e vetores de mensagens
+independentes.
 
 ## 7. Próximos passos
 

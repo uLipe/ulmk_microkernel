@@ -13,7 +13,6 @@ CFLAGS := \
 	-std=c99 \
 	-Wall -Wextra \
 	-Wno-unused-parameter \
-	-DUL_UNIT_TEST=1 \
 	-I$(STUBINC) \
 	-I$(COMP)/include \
 	-I$(COMP)/src \
@@ -23,19 +22,25 @@ CFLAGS := \
 SRCS := \
 	device_manager_unit_test.c \
 	protocol_dummy.c \
+	$(COMP)/src/client.c \
+	$(COMP)/src/serve.c \
 	$(COMP)/src/registry.c
 
-.PHONY: all run clean
+.PHONY: all run clean gen_config
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
-	$(CC) $(CFLAGS) $^ -o $@
+gen_config:
+	@true
+
+$(TARGET): $(SRCS) $(COMP)/src/device_internal.h $(COMP)/include/ulmk_device.h \
+		$(STUBINC)/ulmk/microkernel.h protocol_dummy.h \
+		$(CLASSES_INC)/ulmk_device_display.h $(CLASSES_INC)/ulmk_device_input.h
+	$(CC) $(CFLAGS) $(SRCS) -o $@
 
 run: $(TARGET)
 	@echo "--- running device_manager unit tests ---"
-	@./$(TARGET) && echo "DEVICE_MANAGER UNIT TEST: PASS" || \
-	    { echo "DEVICE_MANAGER UNIT TEST: FAIL"; exit 1; }
+	@./$(TARGET) || { echo "DEVICE_MANAGER UNIT TEST: FAIL"; exit 1; }
 
 clean:
 	rm -f $(TARGET)

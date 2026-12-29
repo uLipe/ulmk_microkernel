@@ -3,12 +3,11 @@
  * device_manager — echo / display / input dummies via ulmk_device_manager
  * (sdk_suite / QEMU).
  */
-#include "sdk_test_util.h"
+#include <string.h>
 #include <ulmk_device.h>
 #include <ulmk_device_display.h>
 #include <ulmk_device_input.h>
-#include "device_internal.h"
-#include <string.h>
+#include "sdk_test_util.h"
 
 #define ECHO_PATH	"/dev/echo0"
 #define DISP_PATH	"/dev/disp0"
@@ -25,9 +24,12 @@
 static int g_pass;
 static int g_fail;
 static ulmk_ep_t g_echo_ep = ULMK_EP_INVALID;
-static uint8_t g_echo_buf[ECHO_BUF];
-static uint32_t g_echo_len;
 static ulmk_tid_t g_echo_tid = ULMK_TID_INVALID;
+
+struct echo_state {
+	uint8_t data[ECHO_BUF];
+	size_t len;
+};
 
 static ulmk_ep_t g_disp_ep = ULMK_EP_INVALID;
 static ulmk_tid_t g_disp_tid = ULMK_TID_INVALID;
@@ -42,123 +44,101 @@ static void check(const char *name, int ok)
 	sdk_puts(ok ? ".ok " : ".FAIL ");
 	sdk_puts(name);
 	sdk_puts("\n");
-	if (ok)
+	if (ok) {
 		g_pass++;
-	else
+	} else {
 		g_fail++;
+	}
 }
 
 #define CHECK(name, cond) check((name), (cond) ? 1 : 0)
 
+static int echo_reset(void *ctx)
+{
+	struct echo_state *echo = ctx;
+
+	echo->len = 0u;
+	return ULMK_OK;
+}
+
+static int echo_submit(void *ctx, const void *buf, size_t len)
+{
+	struct echo_state *echo = ctx;
+
+	if (len > sizeof(echo->data) || (len && !buf)) {
+		return ULMK_EINVAL;
+	}
+	if (len) {
+		memcpy(echo->data, buf, len);
+	}
+	echo->len = len;
+	return ULMK_OK;
+}
+
+static int echo_wait(void *ctx, void *buf, size_t len)
+{
+	struct echo_state *echo = ctx;
+
+	if (!buf && len) {
+		return ULMK_EINVAL;
+	}
+	if (len > echo->len) {
+		len = echo->len;
+	}
+	if (len) {
+		memcpy(buf, echo->data, len);
+	}
+	return (int)len;
+}
+
+static int echo_write(void *ctx, const void *buf, size_t len, uint32_t flags)
+{
+	return echo_submit(ctx, buf, len);
+}
+
+static int echo_read(void *ctx, void *buf, size_t len, uint32_t flags)
+{
+	return echo_wait(ctx, buf, len);
+}
+
+static int echo_info(void *ctx, uint32_t *out, uint32_t nout)
+{
+	struct echo_state *echo = ctx;
+
+	if (nout < 2u) {
+		return ULMK_EINVAL;
+	}
+	out[0] = sizeof(echo->data);
+	out[1] = echo->len;
+	return ULMK_OK;
+}
+
+static int echo_ioctl(void *ctx, uint32_t req, uint32_t *args, uint32_t nargs)
+{
+	if (req != IOCTL_PING) {
+		return ULMK_ENOTSUP;
+	}
+	args[0] = ULMK_OK;
+	args[1] = 0xA5A5u;
+	return ULMK_OK;
+}
+
 static void echo_server(void *arg)
 {
-	ulmk_msg_t msg;
-	ulmk_msg_t reply;
-	ulmk_tid_t sender;
-	uint32_t len;
-	uint32_t i;
-	const uint8_t *src;
-	uint8_t *dst;
+	static const struct ulmk_dev_ops ops = {
+		.open = echo_reset,
+		.close = echo_reset,
+		.read = echo_read,
+		.write = echo_write,
+		.info = echo_info,
+		.ioctl = echo_ioctl,
+		.submit = echo_submit,
+		.wait = echo_wait,
+	};
+	struct echo_state echo = { 0 };
 
-	(void)arg;
-	for (;;) {
-		if (ulmk_ep_recv(g_echo_ep, &msg, &sender) != ULMK_OK)
-			continue;
-
-		reply.label = 0u;
-		reply.words[0] = (uint32_t)(int32_t)ULMK_EINVAL;
-		reply.words[1] = 0u;
-		reply.words[2] = 0u;
-		reply.words[3] = 0u;
-		reply.words[4] = 0u;
-		reply.words[5] = 0u;
-
-		switch (msg.label & ~ULMK_DEV_REQ_F_INLINE) {
-		case ULMK_DEV_REQ_OPEN:
-			g_echo_len = 0u;
-			reply.words[0] = (uint32_t)ULMK_OK;
-			break;
-
-		case ULMK_DEV_REQ_CLOSE:
-			g_echo_len = 0u;
-			reply.words[0] = (uint32_t)ULMK_OK;
-			break;
-
-		case ULMK_DEV_REQ_WRITE:
-			if (msg.label & ULMK_DEV_REQ_F_INLINE) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > ECHO_BUF)
-					len = ECHO_BUF;
-				for (i = 0u; i < len; i++) {
-					uint32_t w = i / 4u;
-					g_echo_buf[i] = (uint8_t)
-						((msg.words[1u + w] >>
-						  ((i % 4u) * 8u)) & 0xFFu);
-				}
-				g_echo_len = len;
-				reply.words[0] = (uint32_t)ULMK_OK;
-			} else {
-				src = (const uint8_t *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				if (!src || len == 0u || len > ECHO_BUF) {
-					reply.words[0] =
-						(uint32_t)(int32_t)ULMK_EINVAL;
-					break;
-				}
-				for (i = 0u; i < len; i++)
-					g_echo_buf[i] = src[i];
-				g_echo_len = len;
-				reply.words[0] = (uint32_t)ULMK_OK;
-			}
-			break;
-
-		case ULMK_DEV_REQ_READ:
-			if (msg.label & ULMK_DEV_REQ_F_INLINE) {
-				len = msg.words[0] & 0xFFFFu;
-				if (len > g_echo_len)
-					len = g_echo_len;
-				if (len > ULMK_DEV_INLINE_BYTES)
-					len = ULMK_DEV_INLINE_BYTES;
-				reply.words[0] = len | (ULMK_DEV_F_INLINE << 16);
-				for (i = 0u; i < len; i++) {
-					uint32_t w = i / 4u;
-					reply.words[1u + w] |=
-						((uint32_t)g_echo_buf[i]) <<
-						((i % 4u) * 8u);
-				}
-			} else {
-				dst = (uint8_t *)(uintptr_t)msg.words[0];
-				len = msg.words[1];
-				if (!dst || len == 0u) {
-					reply.words[0] =
-						(uint32_t)(int32_t)ULMK_EINVAL;
-					break;
-				}
-				if (len > g_echo_len)
-					len = g_echo_len;
-				for (i = 0u; i < len; i++)
-					dst[i] = g_echo_buf[i];
-				reply.words[0] = len;
-			}
-			break;
-
-		case ULMK_DEV_REQ_INFO:
-			reply.words[0] = (uint32_t)ULMK_OK;
-			reply.words[1] = ECHO_BUF;
-			reply.words[2] = g_echo_len;
-			break;
-
-		case IOCTL_PING:
-			reply.words[0] = (uint32_t)ULMK_OK;
-			reply.words[1] = 0xA5A5u;
-			break;
-
-		default:
-			reply.words[0] = (uint32_t)(int32_t)ULMK_ENOTSUP;
-			break;
-		}
-		ulmk_ep_reply(sender, &reply);
-	}
+	ulmk_dev_serve(g_echo_ep, &ops, &echo);
+	ulmk_thread_exit();
 }
 
 static void disp_server(void *arg)
@@ -374,31 +354,36 @@ static int start_input(void)
 	return ULMK_OK;
 }
 
-void ulmk_root_thread(const ulmk_boot_info_t *info)
+static void test_echo_grant(ulmk_dev_t *dev, uint8_t *mapped)
+{
+	size_t i;
+	int n;
+
+	for (i = 0; i < 48u; i++) {
+		mapped[i] = (uint8_t)i;
+	}
+	CHECK("write_grant", ulmk_write(dev, mapped, 48u) == ULMK_OK);
+	CHECK("grant_cached", dev->grant_addr == mapped && dev->grant_size == 48u);
+	memset(mapped, 0xff, 48u);
+	n = ulmk_read(dev, mapped, 48u);
+	CHECK("read_grant", n == 48 && mapped[0] == 0u && mapped[47] == 47u);
+	CHECK("submit_cache", ulmk_dev_submit(dev, mapped + 27, 21u) == ULMK_OK &&
+	      dev->grant_addr == mapped && dev->grant_size == 48u);
+	n = ulmk_dev_wait(dev, mapped, 21u);
+	CHECK("wait_grant", n == 21 && mapped[0] == 27u && mapped[20] == 47u);
+}
+
+static void test_echo(void)
 {
 	ulmk_dev_t dev;
-	uint8_t small[8];
-	uint8_t out[48];
-	uint32_t info_w[4];
-	uint32_t ioctl_args[2];
-	uint32_t w;
-	uint32_t h;
-	uint32_t bpp;
-	uint32_t stride;
-	uint32_t n_fb;
-	void *fb0;
-	void *fb1;
-	struct ulmk_disp_rect rect;
-	struct ulmk_input_event ev;
+	uint8_t small[ULMK_DEV_INLINE_BYTES];
+	uint8_t out[ULMK_DEV_INLINE_BYTES];
+	uint8_t *mapped;
+	uint32_t info_w[2];
+	uint32_t ioctl_args[2] = { 0 };
+	size_t i;
 	int n;
-	int i;
 
-	board_services_init(info);
-	sdk_puts("device_manager: start\n");
-	g_pass = 0;
-	g_fail = 0;
-
-	CHECK("mgr_init", ulmk_dev_manager_init() == ULMK_OK);
 	CHECK("echo_start", start_echo() == ULMK_OK);
 	CHECK("register",
 	      ulmk_dev_register(ECHO_PATH, g_echo_ep, g_echo_tid,
@@ -411,55 +396,67 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	      ulmk_open("/dev/nope", &dev) == ULMK_ESRCH);
 	CHECK("open", ulmk_open(ECHO_PATH, &dev) == ULMK_OK);
 
-	for (i = 0; i < 8; i++)
+	for (i = 0; i < sizeof(small); i++) {
 		small[i] = (uint8_t)(0x10u + i);
-	CHECK("write_inline", ulmk_write(&dev, small, 8u) == ULMK_OK);
+	}
+	CHECK("write_inline", ulmk_write(&dev, small, sizeof(small)) == ULMK_OK);
 	memset(out, 0, sizeof(out));
-	n = ulmk_read(&dev, out, 8u);
-	CHECK("read_inline", n == 8 && out[0] == 0x10u && out[7] == 0x17u);
+	n = ulmk_read(&dev, out, sizeof(out));
+	CHECK("read_inline", n == (int)sizeof(out) && !memcmp(out, small, sizeof(out)));
+	CHECK("submit_inline", ulmk_dev_submit(&dev, small, 5u) == ULMK_OK);
+	memset(out, 0, sizeof(out));
+	n = ulmk_dev_wait(&dev, out, sizeof(out));
+	CHECK("wait_short", n == 5 && !memcmp(out, small, 5u) && !out[5]);
+	CHECK("submit_empty", ulmk_dev_submit(&dev, NULL, 0u) == ULMK_OK);
+	CHECK("wait_empty", ulmk_dev_wait(&dev, NULL, 0u) == 0);
 
-	/*
-	 * Large payload: map a dedicated anon block so grant can take the
-	 * region base (stack interiors are EPERM).
-	 */
-	{
-		uint8_t *mapped;
-		int j;
-
-		mapped = (uint8_t *)ulmk_mem_map(NULL, 64u,
-						 ULMK_PERM_READ | ULMK_PERM_WRITE,
-						 ULMK_MMAP_ANON);
-		CHECK("map_big", sdk_map_ok(mapped));
-		if (!sdk_map_ok(mapped))
-			goto report;
-		for (j = 0; j < 48; j++)
-			mapped[j] = (uint8_t)j;
-		CHECK("write_grant", ulmk_write(&dev, mapped, 48u) == ULMK_OK);
-		memset(out, 0, sizeof(out));
-		n = ulmk_read(&dev, out, 48u);
-		CHECK("read_grant", n == 48 && out[0] == 0u && out[47] == 47u);
-		mapped[0] = 0xAAu;
-		CHECK("write_cache", ulmk_write(&dev, mapped, 48u) == ULMK_OK);
-		CHECK("unmap_big", ulmk_mem_unmap(mapped, 64u) == ULMK_OK);
+	/* Grant the mapping base, reuse the range, then close before unmapping. */
+	mapped = ulmk_mem_map(NULL, ECHO_BUF, ULMK_PERM_READ | ULMK_PERM_WRITE,
+			      ULMK_MMAP_ANON);
+	CHECK("map_big", sdk_map_ok(mapped));
+	if (sdk_map_ok(mapped)) {
+		test_echo_grant(&dev, mapped);
+		CHECK("info", ulmk_dev_info(&dev, info_w, 2u) == ULMK_OK &&
+		      info_w[0] == ECHO_BUF && info_w[1] == 21u);
 	}
 
-	info_w[0] = 0u;
-	CHECK("info", ulmk_dev_info(&dev, info_w, 2u) == ULMK_OK);
-	CHECK("info_cap", info_w[0] == ECHO_BUF);
-
-	ioctl_args[0] = 0u;
-	ioctl_args[1] = 0u;
+	CHECK("info_short", ulmk_dev_info(&dev, info_w, 1u) == ULMK_EINVAL);
 	CHECK("ioctl_ping",
 	      ulmk_ioctl(&dev, IOCTL_PING, ioctl_args, 2u) == ULMK_OK);
 	CHECK("ioctl_val", ioctl_args[1] == 0xA5A5u);
+	CHECK("ioctl_unknown",
+	      ulmk_ioctl(&dev, IOCTL_PING + 1u, NULL, 0u) == ULMK_ENOTSUP);
 
 	CHECK("write_null", ulmk_write(&dev, NULL, 4u) == ULMK_EINVAL);
 	CHECK("close", ulmk_close(&dev) == ULMK_OK);
 	CHECK("close_dup", ulmk_close(&dev) == ULMK_EINVAL);
+	if (sdk_map_ok(mapped)) {
+		CHECK("unmap_big", ulmk_mem_unmap(mapped, ECHO_BUF) == ULMK_OK);
+	}
 
 	CHECK("unregister", ulmk_dev_unregister(ECHO_PATH) == ULMK_OK);
 	CHECK("open_after_unreg",
 	      ulmk_open(ECHO_PATH, &dev) == ULMK_ESRCH);
+}
+
+void ulmk_root_thread(const ulmk_boot_info_t *info)
+{
+	ulmk_dev_t dev;
+	uint32_t w;
+	uint32_t h;
+	uint32_t bpp;
+	uint32_t stride;
+	uint32_t n_fb;
+	void *fb0;
+	void *fb1;
+	struct ulmk_disp_rect rect;
+	struct ulmk_input_event ev;
+	int n;
+
+	board_services_init(info);
+	sdk_puts("device_manager: start\n");
+	CHECK("mgr_init", ulmk_dev_manager_init() == ULMK_OK);
+	test_echo();
 
 	/* --- display class --- */
 	CHECK("disp_start", start_disp() == ULMK_OK);
@@ -508,7 +505,6 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	CHECK("input_unregister",
 	      ulmk_dev_unregister(INPUT_PATH) == ULMK_OK);
 
-report:
 	sdk_puts("device_manager: pass=");
 	sdk_put_u32((uint32_t)g_pass);
 	sdk_puts(" fail=");

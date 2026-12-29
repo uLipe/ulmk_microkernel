@@ -29,4 +29,28 @@ typedef struct {
 	uint32_t words[ULMK_MSG_WORDS];
 } ulmk_msg_t;
 
+#define ULMK_PRIV_USER	0u
+#define ULMK_CAP_NONE	0u
+#define ULMK_PERM_READ	(1u << 0)
+#define ULMK_PERM_WRITE	(1u << 1)
+
+typedef struct {
+	const char *name;
+	void (*entry)(void *);
+	void *arg;
+	uint8_t priority;
+	size_t stack_size;
+	uint32_t privilege;
+	uint32_t caps;
+} ulmk_thread_attr_t;
+
+ulmk_tid_t ulmk_thread_create(const ulmk_thread_attr_t *attr);
+ulmk_ep_t ulmk_ep_create(void);
+int ulmk_ep_destroy(ulmk_ep_t ep);
+int ulmk_ep_call(ulmk_ep_t ep, ulmk_msg_t *msg);
+int ulmk_ep_recv(ulmk_ep_t ep, ulmk_msg_t *msg, ulmk_tid_t *sender);
+int ulmk_ep_reply(ulmk_tid_t sender, const ulmk_msg_t *reply);
+int ulmk_mem_grant(void *addr, size_t size, ulmk_tid_t target, uint32_t perms);
+int ulmk_mem_revoke(void *addr, ulmk_tid_t target);
+
 #endif /* ULMK_MICROKERNEL_H */
