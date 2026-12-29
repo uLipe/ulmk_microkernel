@@ -65,6 +65,8 @@ def parse(log, profile, names):
             raise ValueError(f"{key}: missing or duplicate packet")
         values.extend(map(int, samples))
     excluded = {} if router else {"EXIT": "no return", "WCET_BIND": "instrumentation off"}
+    if "IRQ_KICK" in names.values():
+        excluded["IRQ_KICK"] = "paired IRQ only; disabled in the baseline BSP"
     expected = set(names.values()) - excluded.keys()
     covered = set()
     for key, values in data.items():

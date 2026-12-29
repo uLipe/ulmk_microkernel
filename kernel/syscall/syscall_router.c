@@ -24,6 +24,9 @@
 #include <kernel/include/ulmk_percpu.h>
 #include <kernel/include/ulmk_syscall_wcet_internal.h>
 #include <ulmk_arch.h>
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+#include <ulmk/board.h>
+#endif
 
 /* Shorthand: fetch caller's privilege from the scheduler. */
 static inline ulmk_privilege_t _caller_priv(void)
@@ -250,6 +253,24 @@ uint32_t ulmk_syscall_router(uint32_t nr,
 		REQUIRE_DRIVER(a0);
 		REQUIRE_CAP(ULMK_CAP_IRQ);
 		return ulmk_kern_irq_bind_hw(a0, a1, a2, a3);
+
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+	case ULMK_SYS_IRQ_KICK: {
+		ulmk_irq_binding_t *binding;
+
+		REQUIRE_DRIVER(a0);
+		REQUIRE_CAP(ULMK_CAP_IRQ);
+		if (!ulmk_sched_current()->owns_irq_pair) {
+			return (uint32_t)(int32_t)ULMK_EPERM;
+		}
+		binding = ulmk_irq_binding_by_srpn(ULMK_BOARD_IRQ_KICK_RX);
+		if (!binding || !binding->enabled) {
+			return (uint32_t)(int32_t)ULMK_EPERM;
+		}
+		ulmk_board_irq_kick();
+		return ULMK_OK;
+	}
+#endif
 
 	case ULMK_SYS_IRQ_ATTACH:
 		REQUIRE_DRIVER(a0);

@@ -393,7 +393,8 @@ host heap or shared peripherals. Scheduling, wheel and ISR handoff use
 logical CPU0; pre-route hardware lines to the physical CPU.
 
 The external `tc275_lite/amp/dual_ulmk` example parks CPU1, uses STM0 for
-CPU0, STM1 for CPU2 and STM2 for doorbells. The early case checks objects
+CPU0, STM1 for CPU2 and GPSR21/GPSR01 for doorbells. STM2 measures elapsed
+time only. The early case checks objects
 and invalid configurations; hardware must confirm tick, preemption and IPC.
 
 ## 14. RV32 implementation notes

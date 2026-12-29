@@ -73,7 +73,7 @@ void ulmk_arch_cpu_idle(void)
 	 * TC275 (IR→SCU idle wake).  Local STM tick + GPSR IPI still vector
 	 * with IE=1 between NOPs (caller does enable+isync first).
 	 */
-#if ULMK_CONFIG_ENABLE_SMP
+#if ULMK_CONFIG_ENABLE_SMP || defined(ULMK_BOARD_IRQ_KICK_RX)
 	__asm__ volatile("nop" ::: "memory");
 #elif ULMK_ARCH_IDLE_IS_WAIT
 	__asm__ volatile("wait" ::: "memory");
@@ -946,6 +946,12 @@ void ulmk_arch_irq_src_ack(uint8_t srpn)
 {
 	uint32_t addr = g_src_addr[srpn];
 
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+	/* Acceptance cleared SRR. CLRR would discard a new masked pulse. */
+	if (srpn == ULMK_BOARD_IRQ_KICK_RX && addr == ULMK_BOARD_IRQ_KICK_SRC) {
+		return;
+	}
+#endif
 	if (addr)
 		*(volatile uint32_t *)addr |= SRC_CLRR_BIT;
 }

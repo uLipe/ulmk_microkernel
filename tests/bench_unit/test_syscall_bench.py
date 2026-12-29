@@ -12,7 +12,7 @@ def fixture(profile="up-router"):
     if not router:
         names[0] = "PROBE"
     for nr, name in names.items():
-        if not router and name in ("EXIT", "WCET_BIND"):
+        if name == "IRQ_KICK" or (not router and name in ("EXIT", "WCET_BIND")):
             continue
         paths = ["ok"]
         if name == "PROBE":
@@ -43,10 +43,12 @@ def fixture(profile="up-router"):
 class BenchTest(unittest.TestCase):
     def test_coverage(self):
         names = bench.inventory()
-        self.assertEqual(len(names), 45, "classify new syscalls before release")
+        self.assertEqual(len(names), 46, "classify new syscalls before release")
+        self.assertEqual(names[68], "IRQ_KICK")
         runs = {}
         for profile in bench.PROFILES:
             result = bench.parse(fixture(profile), profile, names)
+            self.assertIn("IRQ_KICK", result["excluded"])
             self.assertEqual(result["supported"], 42 if profile.endswith("-router") else 40)
             self.assertEqual(result["samples"]["IRQ_BIND/once"], [99])
             runs[profile] = result

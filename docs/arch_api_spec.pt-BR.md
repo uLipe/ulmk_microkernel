@@ -410,7 +410,8 @@ roda e troca na ISR usam a CPU0 lógica; roteie as linhas para a CPU física
 antes do vínculo.
 
 O exemplo externo `tc275_lite/amp/dual_ulmk` mantém a CPU1 parada, usa STM0
-para CPU0, STM1 para CPU2 e STM2 para sinalização entre imagens. O teste
+para CPU0, STM1 para CPU2 e GPSR21/GPSR01 para sinalização entre imagens.
+Nesse perfil o STM2 só mede o tempo decorrido. O teste
 inicial verifica objetos e configurações inválidas; o hardware deve confirmar
 tick, preempção e IPC.
 

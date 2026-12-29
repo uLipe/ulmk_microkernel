@@ -71,6 +71,7 @@
 #define ULMK_SYS_IRQ_ATTACH          65  /* ulmk_notif_t ulmk_irq_attach(srpn,fn,data) */
 #define ULMK_SYS_IRQ_ATTACH_HW       66  /* ulmk_notif_t ulmk_irq_attach_hw(...)      */
 #define ULMK_SYS_IRQ_DETACH          67  /* int ulmk_irq_detach(srpn)                 */
+#define ULMK_SYS_IRQ_KICK            68  /* paired board IRQ, binding owner only     */
 
 /* ── Thread management (requires IO >= 1 / ULMK_PRIV_DRIVER) ─────── */
 #define ULMK_SYS_THREAD_SPAWN        70  /* ulmk_tid_t ulmk_thread_create(attr*)        */

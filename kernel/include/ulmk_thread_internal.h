@@ -50,6 +50,9 @@ typedef struct ulmk_thread {
 	uint8_t          state;
 	uint8_t          blocked_reason;
 	bool             suspend_on_wake;
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+	bool             owns_irq_pair;
+#endif
 	ulmk_privilege_t   privilege;
 #if ULMK_CONFIG_ENABLE_SMP
 	/*

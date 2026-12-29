@@ -67,6 +67,11 @@ void ulmk_board_irq_connect(uint8_t srpn);
 void ulmk_board_irq_disconnect(uint8_t srpn);
 #endif
 
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+/* Pulse the fixed peer of the board's reserved inbound line. */
+void ulmk_board_irq_kick(void);
+#endif
+
 #if ULMK_CONFIG_BOARD_IRQ_CLAIM
 /*
  * Offered every interrupt before the generic dispatch path.  Return true if

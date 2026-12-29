@@ -91,6 +91,9 @@ int ulmk_thread_init(ulmk_thread_t *th, const ulmk_thread_attr_t *attr, void *st
 	th->state       = UL_THREAD_STATE_READY;
 	th->blocked_reason = UL_BLOCKED_NONE;
 	th->suspend_on_wake = false;
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+	th->owns_irq_pair = false;
+#endif
 	th->privilege   = attr->privilege;
 #ifdef THREAD_UNIT_TEST
 	th->tid         = ++tid_counter;

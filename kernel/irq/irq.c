@@ -220,6 +220,11 @@ uint32_t ulmk_kern_irq_bind_hw(uint32_t srpn, uint32_t notif_id,
 
 	board_irq_connect((uint8_t)srpn);
 	ulmk_arch_irq_src_register((uint8_t)srpn, src_reg);
+#ifdef ULMK_BOARD_IRQ_KICK_RX
+	if (srpn == ULMK_BOARD_IRQ_KICK_RX && src_reg == ULMK_BOARD_IRQ_KICK_SRC) {
+		ulmk_sched_current()->owns_irq_pair = true;
+	}
+#endif
 	return 0u;
 }
 
