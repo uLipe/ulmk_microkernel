@@ -87,6 +87,14 @@ jobs:
           docker pull "$IMG"
           docker tag  "$IMG" ulipe-microkernel:dev
 
+      - name: Test and check source boundaries
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
+            ulipe-microkernel:dev sh -ec '
+              python3 tools/test_check_boundaries.py
+              python3 tools/check_boundaries.py
+            '
+
       - name: Check documentation links and language pairs
         run: |
           docker run --rm -v "$PWD:/workspace:ro" -w /workspace \

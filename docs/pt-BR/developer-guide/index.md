@@ -57,4 +57,27 @@ e pelo [guia de portabilidade](../porting/index.md). A disposição dos
 registradores e a programação do controlador ficam nessa camada; elas não
 definem o que significa o sucesso de uma chamada.
 
+## Como revisar uma mudança entre camadas
+
+* **Dê nome à transição.** Encerrar uma thread pode retirar da fila tanto
+  um remetente quanto um receptor. Use o papel comum às duas filas e
+  explicite as unidades: zero milissegundos pede um tick, não uma espera
+  sem prazo.
+* **Mantenha os mecanismos com seus responsáveis.** O escalonador escolhe
+  a thread; o porte a restaura. O cliente do driver codifica a transferência;
+  só o servidor opera o controlador. Teste o formato da mensagem à parte do
+  hardware.
+* **Confira o que o leitor vai aprender.** Revise headers, os dois idiomas,
+  exemplos e fontes dos diagramas contra o mesmo comportamento. Execute os
+  exemplos afetados e compare o consumo de memória com a mesma placa,
+  toolchain e opções de build. Separe mudanças de comportamento ou de ABI
+  da refatoração.
+
+Na raiz do kernel, dentro do contêiner de desenvolvimento, execute
+`python3 tools/check_boundaries.py`. Para incluir os repositórios montados,
+acrescente `--boards ../ulmk_boards`, `--apps ../ulmk_apps` ou
+`--amp ../ulmk_assymetric`. Erros bloqueiam a verificação. Notas indicam
+pontos para revisar, sem exigir reescrita. O verificador analisa includes
+diretos e tokens do código, sem expandir macros nem seguir chamadas indiretas.
+
 Comece pela [espera do servidor](syscall.md) ou volte à [visão geral](../overview/index.md).

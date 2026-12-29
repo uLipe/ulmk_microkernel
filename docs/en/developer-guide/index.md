@@ -54,4 +54,24 @@ and [public API](../../api_spec.md). For a new port, start at the
 [porting guide](../porting/index.md). Register layouts and controller
 programming belong there; they do not determine what a successful call means.
 
+## Reviewing a change across layers
+
+* **Name the transition.** Killing a thread can unlink a sender or a receiver.
+  Use the role shared by both queues, and make units explicit: zero
+  milliseconds requests one tick, not an untimed wait.
+* **Keep mechanisms with their owners.** The scheduler selects a thread;
+  the port restores it. A driver client encodes a transfer; only the server
+  operates the controller. Test the wire format separately from the hardware.
+* **Check what readers will learn.** Review headers, both languages, examples
+  and diagram sources against the same behavior. Rerun affected examples and
+  compare footprint using identical board, toolchain and build options. Keep
+  behavior or ABI changes separate from refactoring.
+
+From the kernel checkout in the dev container, run
+`python3 tools/check_boundaries.py`. Add `--boards ../ulmk_boards`,
+`--apps ../ulmk_apps` or `--amp ../ulmk_assymetric` for mounted siblings.
+Errors block the check. Notes flag code to review, not mandatory rewrites.
+The checker inspects direct includes and source tokens, not expanded macros
+or indirect calls.
+
 Start with [the server's wait](syscall.md) or return to the [overview](../overview/index.md).
