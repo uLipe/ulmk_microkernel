@@ -6,7 +6,7 @@
  *
  * This header contains no code of its own.  It delegates to the
  * architecture-specific implementation found via the build system's
- * arch include path (e.g. -Iarch/tricore/include for TriCore).
+ * arch include path.
  *
  * Pattern mirrors Linux <asm/...> headers:
  *   include/ulmk/syscall_abi.h  →  arch/<arch>/include/ulmk_syscall_abi.h

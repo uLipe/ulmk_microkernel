@@ -2,8 +2,9 @@ ARCH ?= tricore
 ROOT := ../../../..
 TARGET := ctx_early_tricore_test.elf
 
-INTEG_KERNEL_EXTRA_CFLAGS := -DULMK_CSA_CTX_EARLY_TEST=1
-INTEG_KERNEL_EXTRA_SRCS := $(CURDIR)/ctx_early_tricore_kernel.c
+INTEG_KERNEL_EXTRA_CFLAGS := -DUL_KERNEL_PRE_ROOT_HOOK=1
+# integ_kernel.mk maps ROOT-relative sources into its cleanable object tree.
+INTEG_KERNEL_EXTRA_SRCS := $(ROOT)/tests/sdk_suite/arch_whitebox/ctx_early_tricore/ctx_early_tricore_kernel.c
 INTEG_CONFIG := --set ULMK_CONFIG_SIM_EXIT=1
 
 TEST_SRCS := \

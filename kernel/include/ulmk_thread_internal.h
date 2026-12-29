@@ -55,11 +55,7 @@ typedef struct ulmk_thread {
 #endif
 	ulmk_privilege_t   privilege;
 #if ULMK_CONFIG_ENABLE_SMP
-	/*
-	 * Lazy arch ctx: TriCore CSAs must be carved from the affinity CPU's
-	 * FCX.  Remote create stores entry/arg and fabricates on first
-	 * schedule on that CPU (see ulmk_thread_ensure_ctx).
-	 */
+	/* First dispatch on the affinity CPU may need to build the context. */
 	void           (*start_entry)(void *arg);
 	void            *start_arg;
 	uint8_t          ctx_ready;

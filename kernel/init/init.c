@@ -4,11 +4,8 @@
  *
  * Common C runtime bring-up — kernel/init/init.c
  *
- * The arch startup (startup.S) performs only the CPU-mandatory prologue with
- * interrupts disabled — stack pointer, and on TriCore the CSA free list and
- * small-data anchors — then jumps here.  This file provides the C runtime
- * environment shared by every port: relocate initialized data, clear BSS, run
- * the optional board hook, then hand off to the arch and kernel entry points.
+ * The arch startup establishes the prerequisites for a C call with IRQs
+ * masked. The board hook runs before data relocation and BSS clearing.
  *
  * Runtime constraints — this code runs before .data/.bss are ready:
  *   - must not read any initialized global or assume BSS is zero;

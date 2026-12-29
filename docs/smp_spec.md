@@ -89,7 +89,7 @@ switches occur at syscall or ISR exit.
 ### Representative paths
 
 **Local call, waiting server on CPU0.** The client traps on CPU0.
-[`ep_call_impl`](../kernel/ipc/ep.c) pairs it with the receiver, donates
+The [endpoint](../kernel/ipc/ep.c) pairs it with the receiver, donates
 priority and makes the server ready. Trap exit can select the server.
 Its reply trap restores priority and makes the client ready. No IPI is
 needed. See [message delivery](en/developer-guide/ipc.md).

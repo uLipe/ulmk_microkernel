@@ -26,7 +26,7 @@
  *   ULMK_CONFIG_BOARD_PMP_EXTRA   board adds memory-protection entries
  *   ULMK_CONFIG_SIM_EXIT          board can stop the simulator it runs on
  *   ULMK_ARCH_HAS_CACHE           board owns cache range maintenance
- *   !ULMK_ARCH_HAVE_CLINT         board owns the tick timer
+ *   ULMK_ARCH_HAVE_BOARD_TICK     board owns the tick timer
  */
 
 #ifndef UL_BOARD_H
@@ -77,8 +77,8 @@ void ulmk_board_irq_kick(void);
  * Offered every interrupt before the generic dispatch path.  Return true if
  * the board owns the line (tick / IPI), false for a driver binding.
  *
- * Soft work only: HW ack + wheel pulse / resched request.  Do not drop MIL
- * or call sched_dispatch — the CLIC drain loop owns those once.
+ * Only acknowledge hardware and pulse the wheel or request rescheduling.
+ * The port owns interrupt completion and the single dispatch at exit.
  */
 bool ulmk_board_irq_claim(uint32_t irq);
 #endif
@@ -104,14 +104,6 @@ void ulmk_board_pmp_extra(void);
 __attribute__((noreturn)) void ulmk_board_sim_exit(int code);
 #endif
 
-/*
- * Not here yet: TriCore's ulmk_board_cpu_endinit_clear/set.  They sit on the
- * boot path of a safety part that cannot be exercised on the bench right now,
- * and moving them would trade a weak symbol that defaults to working for a
- * config gate that defaults to a dead boot.  They stay weak in
- * arch/tricore/arch.c until that board can be tested.
- */
-
 #if ULMK_ARCH_HAS_CACHE
 /*
  * Range maintenance: the ISA has no cache-op instructions here, so the SoC
@@ -121,7 +113,7 @@ void ulmk_board_dcache_clean(void *addr, size_t len);
 void ulmk_board_dcache_invalidate(void *addr, size_t len);
 #endif
 
-#if !ULMK_ARCH_HAVE_CLINT
+#if ULMK_ARCH_HAVE_BOARD_TICK
 /* Tick timer, when the architectural one is absent. */
 void ulmk_board_tick_init(uint32_t tick_hz);
 void ulmk_board_tick_ack(void);
@@ -130,7 +122,7 @@ void ulmk_board_tick_ack(void);
 #if ULMK_ARCH_HAVE_BOARD_CPU_START
 /*
  * Release @cpu_id so it begins executing at @entry (typically _start → park).
- * Called from ulmk_arch_start_secondary() when there is no CLINT MSIP wake.
+ * Called from ulmk_arch_start_secondary() for board-managed startup.
  */
 void ulmk_board_cpu_start(uint32_t cpu_id, void (*entry)(void));
 #endif

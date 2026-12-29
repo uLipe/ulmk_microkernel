@@ -122,8 +122,6 @@ uint32_t ulmk_arch_cycle_read(void);
  * Context management (arch_api_spec.md §6)
  * ========================================================================= */
 
-void ulmk_arch_csa_pool_init(uintptr_t pool_base, size_t pool_size);
-
 void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 		      void (*entry)(void *arg), void *arg,
 		      uintptr_t stack_top, ulmk_privilege_t priv);
@@ -135,10 +133,19 @@ void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx);
 #define ULMK_SCHED_SWITCH_COOP		0u
 #define ULMK_SCHED_SWITCH_PREEMPT_ISR	1u
 
-bool ulmk_arch_sched_isr_preempt_deferred(void);
-bool ulmk_arch_sched_defer_to_thread(void);
+void ulmk_arch_sched_stage_isr(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to);
+
+/* Keep the cooperative path free of an extra CALL and upper CSA. */
+static inline __attribute__((always_inline))
 void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
-			    unsigned int flags);
+			    unsigned int flags)
+{
+	if (flags == ULMK_SCHED_SWITCH_PREEMPT_ISR) {
+		ulmk_arch_sched_stage_isr(from, to);
+	} else {
+		ulmk_arch_ctx_switch(from, to);
+	}
+}
 
 /* =========================================================================
  * MPU (arch_api_spec.md §7)

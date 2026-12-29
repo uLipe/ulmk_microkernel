@@ -87,7 +87,7 @@ herança**, não ausência de permissões.
 |---|---|
 | `mem[ULMK_BOOT_MAX_MEM_REGIONS]` | Até quatro descrições de memória `{ uintptr_t base; size_t size; }` |
 | `uint32_t mem_count` | Número de entradas válidas em `mem` |
-| `uintptr_t csa_pool_base`, `size_t csa_pool_size` | Informações da reserva de contextos quando aplicável; não é memória para a aplicação |
+| `uintptr_t csa_pool_base`, `size_t csa_pool_size` | Reservados para compatibilidade binária. Ambos valem zero nos portes atuais. |
 | `const ulmk_boot_resource_t *resources` | Catálogo esparso indexado por IDs estáveis da placa, não pela ordem de enumeração |
 | `uint64_t resource_mask` | IDs disponíveis, bit *n* para ID *n*; pode estar vazia |
 

@@ -82,7 +82,7 @@ permission fields means inheritance**, not an empty permission set.
 |---|---|
 | `mem[ULMK_BOOT_MAX_MEM_REGIONS]` | Up to four `{ uintptr_t base; size_t size; }` memory descriptions |
 | `uint32_t mem_count` | Number of valid `mem` entries |
-| `uintptr_t csa_pool_base`, `size_t csa_pool_size` | Context pool information where applicable; not application storage |
+| `uintptr_t csa_pool_base`, `size_t csa_pool_size` | Reserved for binary compatibility. Both are zero on all current ports. |
 | `const ulmk_boot_resource_t *resources` | Sparse catalogue indexed by stable board IDs, not by enumeration order |
 | `uint64_t resource_mask` | Available IDs, bit *n* for ID *n*, possibly empty |
 

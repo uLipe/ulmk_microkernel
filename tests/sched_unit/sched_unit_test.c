@@ -14,34 +14,32 @@
 #include <stdio.h>
 
 #include <kernel/include/ulmk_sched.h>
+#include <kernel/include/ulmk_percpu.h>
 
 /* =========================================================================
  * Arch stub — records context switches without executing any assembly
  * ========================================================================= */
 
-int            switch_count;
-ulmk_arch_ctx_t *last_from;
-ulmk_arch_ctx_t *last_to;
+static int switch_count;
+static int map_count;
+static unsigned int last_flags;
+static ulmk_arch_ctx_t *last_from;
+static const ulmk_arch_ctx_t *last_to;
 
-void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, ulmk_arch_ctx_t *to)
+void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
+			    unsigned int flags)
 {
 	switch_count++;
+	last_flags = flags;
 	last_from = from;
 	last_to   = to;
-}
-
-void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
-		      void (*entry)(void *), void *arg,
-		      uintptr_t stack_top, int priv)
-{
-	(void)entry; (void)arg; (void)stack_top; (void)priv;
-	ctx->pcxi = 0;
 }
 
 void ulmk_arch_ctx_free(ulmk_arch_ctx_t *c) { (void)c; }
 void ulmk_arch_mpu_switch(const ulmk_arch_region_t *r, uint8_t n, uint8_t p)
 {
 	(void)r; (void)n; (void)p;
+	map_count++;
 }
 void ulmk_arch_tick_init(uint32_t tick_hz) { (void)tick_hz; }
 void ulmk_thread_free(ulmk_thread_t *t) { (void)t; }
@@ -67,6 +65,7 @@ static int tests_failed;
 static void sched_reset(void)
 {
 	switch_count = 0;
+	map_count    = 0;
 	last_from    = NULL;
 	last_to      = NULL;
 	ulmk_sched_init();
@@ -239,9 +238,13 @@ static void test_sched_start(void)
 
 	ulmk_sched_enqueue(&idle);
 	ulmk_sched_enqueue(&a);
+	ulmk_sched_trap_dispatch(true);
+	CHECK(!switch_count && !map_count, "no dispatch before startup");
 	ulmk_sched_start();
 
 	CHECK(switch_count == 1,  "ulmk_sched_start triggers one switch");
+	CHECK(last_from == &ulmk_percpu()->startup_ctx &&
+	      last_flags == ULMK_SCHED_SWITCH_COOP, "startup uses the boot context");
 	CHECK(last_to == &a.ctx,  "switched TO thread a");
 	CHECK(ulmk_sched_current() == &a,             "sched_current = a after start");
 	CHECK(a.state == UL_THREAD_STATE_RUNNING,   "thread state = RUNNING");
@@ -264,7 +267,9 @@ static void test_schedule_to_idle_on_empty(void)
 	/* a exits: dequeue and schedule → idle is the only remaining thread */
 	a.state = UL_THREAD_STATE_DEAD;
 	ulmk_sched_dequeue(&a);
-	ulmk_sched_resched();
+	ulmk_sched_request_resched();
+	CHECK(!switch_count, "reschedule request leaves the fault frame active");
+	ulmk_sched_trap_dispatch(false);
 
 	CHECK(switch_count == 1,         "schedule with no work → one switch");
 	CHECK(last_to == &idle.ctx,      "switch to idle thread");
@@ -289,10 +294,40 @@ static void test_self_switch_guard(void)
 	a.state = UL_THREAD_STATE_READY;
 	ulmk_sched_dequeue(&a);
 	ulmk_sched_enqueue(&a);
-	ulmk_sched_resched();
+	ulmk_sched_trap_dispatch(false);
 
 	CHECK(switch_count == 0,
 	      "from==to guard skips switch when only one thread");
+	ulmk_sched_request_resched();
+	ulmk_sched_trap_dispatch(true);
+	CHECK(!switch_count && map_count == 1, "self-preemption keeps the active map");
+	CHECK(a.state == UL_THREAD_STATE_RUNNING && !sys_dnode_is_linked(&a.sched_node),
+	      "self-preemption removes current from the ready queue");
+}
+
+static void test_isr_preempt(void)
+{
+	ulmk_thread_t a;
+	ulmk_thread_t b;
+
+	sched_reset();
+	make_thread(&a, 5);
+	make_thread(&b, 3);
+	ulmk_sched_enqueue(&a);
+	ulmk_sched_start();
+	ulmk_sched_enqueue(&b);
+	ulmk_sched_trap_dispatch(true);
+	CHECK(switch_count == 2 && map_count == 2 && last_from == &a.ctx &&
+	      last_to == &b.ctx && last_flags == ULMK_SCHED_SWITCH_PREEMPT_ISR,
+	      "IRQ exit hands one preemption to the port");
+	CHECK(ulmk_sched_current() == &b && ulmk_sched_peek_next() == &a,
+	      "preempted thread remains ready");
+	ulmk_sched_trap_dispatch(true);
+	CHECK(switch_count == 2 && map_count == 2, "lower priority cannot preempt");
+	b.state = UL_THREAD_STATE_BLOCKED;
+	ulmk_sched_trap_dispatch(true);
+	CHECK(switch_count == 3 && last_flags == ULMK_SCHED_SWITCH_COOP &&
+	      last_to == &a.ctx, "non-running current is not an ISR preemption");
 }
 
 static void test_trap_dispatch_blocked(void)
@@ -318,6 +353,7 @@ static void test_trap_dispatch_blocked(void)
 	ulmk_sched_trap_dispatch(false);
 
 	CHECK(switch_count == 1, "blocked current → switch at trap exit");
+	CHECK(last_flags == ULMK_SCHED_SWITCH_COOP, "blocking trap is cooperative");
 	CHECK(ulmk_sched_current() == &b, "switched to higher-prio ready b");
 	CHECK(b.state == UL_THREAD_STATE_RUNNING, "b is RUNNING");
 }
@@ -368,6 +404,7 @@ int main(void)
 	test_sched_start();
 	test_schedule_to_idle_on_empty();
 	test_self_switch_guard();
+	test_isr_preempt();
 	test_trap_dispatch_blocked();
 	test_trap_dispatch_request_resched();
 

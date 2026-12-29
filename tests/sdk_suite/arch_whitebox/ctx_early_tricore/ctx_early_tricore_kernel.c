@@ -26,7 +26,7 @@ static void worker_fn(void *arg)
 		;
 }
 
-void csa_ctx_run_early(void)
+void ulmk_kernel_pre_root_hook(void)
 {
 	volatile uint32_t *lower;
 	uint32_t link;

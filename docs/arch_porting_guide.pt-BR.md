@@ -229,6 +229,13 @@ no privilégio solicitado. Ela encerra a thread se a função retornar.
 A primeira execução salva um contexto inicial real; não precisa passar
 `NULL`. Recupere apenas contextos inativos.
 
+Declare `ULMK_ARCH_KSTACK_SIZE` em bytes (zero se não houver reserva
+privada) e `ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU` em `arch_config.h`.
+Ative a segunda opção só quando a CPU remota não puder montar o contexto.
+Implemente os dois motivos de troca de `ulmk_arch_sched_switch` conforme o
+[contrato do porte](arch_api_spec.pt-BR.md). Mantenha as interrupções locais
+mascaradas até a transição do porte para a primeira thread.
+
 Em uma troca por software, preserve todos os registradores que a função
 chamada deve salvar e o endereço de retorno, grave o SP antigo, carregue o
 novo SP e restaure o frame de destino. Um trap assíncrono também precisa

@@ -3,7 +3,7 @@
  * Copyright (c) 2024-2026 Felipe Neves
  *
  * Platform-independent kernel entry — kernel/kernel_main.c
- * Called by startup.S after ulmk_arch_init() fills the boot_info.
+ * Called by ulmk_kern_start() after arch and boot information setup.
  * Does not return.
  */
 
@@ -189,24 +189,15 @@ void ulmk_kern_trap_recoverable(void)
 
 	if (ulmk_irq_in_attach()) {
 		ulmk_kern_irq_attach_fault();
-		for (;;)
-			;
-	}
-
-	if (cur) {
+	} else if (cur) {
 		ulmk_printk("TRAP: killing thread tid=%u\n",
 			  (unsigned)cur->tid);
 		cur->state = UL_THREAD_STATE_DEAD;
 		ulmk_sched_dequeue(cur);
 		ulmk_sched_set_dead_for_cleanup(cur);
-		ulmk_sched_resched();
 	}
 
-	/*
-	 * Leave the dead thread's trap frame via coop switch.  Without
-	 * this the hart spins here and never runs other threads (breaks
-	 * fault_policy / PMP_NEG HIL).
-	 */
+	/* A fault exits through the trap path, even inside an IRQ callback. */
 	ulmk_kern_sched_dispatch(false);
 
 	for (;;)
@@ -242,15 +233,9 @@ static void idle_thread_entry(void *arg)
  * Static thread storage
  * ========================================================================= */
 
-#ifndef ULMK_ARCH_KSTACK_SIZE
-#define ULMK_ARCH_KSTACK_SIZE	0u
-#endif
 /*
- * Idle runs on its own stack and absorbs IPIs / ISRs.  Trap frame alone is
- * ~144 bytes on RISC-V; the C IRQ path needs several hundred more.  SMP
- * idle is hit by remote enqueue IPIs — 256 overflowed into mepc (INST_FAULT
- * mtval=0).  Concurrent wakes on 3+ harts still blew 2048 (adjacent idle
- * stacks corrupt each other → INST_FAULT at trap epilogue).
+ * Idle must absorb the full interrupt path. Concurrent remote wakeups
+ * on three or more CPUs overflowed adjacent 2048-byte idle stacks.
  */
 #define ULMK_IDLE_STACK_SIZE	(4096u + ULMK_ARCH_KSTACK_SIZE)
 
@@ -273,7 +258,7 @@ void ulmk_kern_secondary_main(void)
 
 	ulmk_printk("ulmk: CPU%u secondary entry\n", (unsigned)cpu);
 #if ULMK_CONFIG_SYSCALL_WCET
-	/* CCNT/DWT is per-core — primary enable does not cover this CPU. */
+	/* The cycle counter is local to this CPU. */
 	ulmk_arch_cycle_enable();
 #endif
 	ulmk_arch_secondary_init();
@@ -281,9 +266,7 @@ void ulmk_kern_secondary_main(void)
 	/*
 	 * online + secondary_mark_ready happen inside ulmk_sched_start() only
 	 * after current is set — otherwise a remote IPI can run dispatch with
-	 * current==NULL and only arm needs_resched.  Arch idle entry must
-	 * accept IPIs (RISC-V kernel trampoline enables MIE; TriCore idle
-	 * CSA has PIE=1 on RFE) so the GPSR/CLINT ISR can schedule.
+	 * current==NULL. The initial idle context must accept IPIs.
 	 */
 	ulmk_printk("ulmk: CPU%u sched_start\n", (unsigned)cpu);
 	(void)cpu;
@@ -369,12 +352,6 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	root_thread_g.resource_mask = info->resource_mask;
 #endif
 	ulmk_sched_enqueue(&root_thread_g);
-
-#ifdef ULMK_CSA_CTX_EARLY_TEST
-	extern void csa_ctx_run_early(void);
-
-	csa_ctx_run_early();
-#endif
 
 #ifdef UL_KERNEL_PRE_ROOT_HOOK
 	{

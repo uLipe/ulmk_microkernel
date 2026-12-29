@@ -68,8 +68,6 @@ void              ulmk_arch_smp_park(void);
 void     ulmk_arch_cycle_enable(void);
 uint32_t ulmk_arch_cycle_read(void);
 
-void ulmk_arch_csa_pool_init(uintptr_t pool_base, size_t pool_size);
-
 void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 		      void (*entry)(void *arg), void *arg,
 		      uintptr_t stack_top, ulmk_privilege_t priv);
@@ -80,9 +78,13 @@ void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx);
 #define ULMK_SCHED_SWITCH_COOP		0u
 #define ULMK_SCHED_SWITCH_PREEMPT_ISR	1u
 
-bool ulmk_arch_sched_isr_preempt_deferred(void);
-void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
-			    unsigned int flags);
+static inline void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from,
+					  const ulmk_arch_ctx_t *to,
+					  unsigned int flags)
+{
+	(void)flags;
+	ulmk_arch_ctx_switch(from, to);
+}
 
 void ulmk_arch_mpu_init(void);
 

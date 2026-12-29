@@ -132,7 +132,11 @@
 #define ULMK_ARCH_CSA_FRAME_SIZE	64
 #define ULMK_ARCH_CSA_MIN_COUNT	64
 
-/* CSA frames come from the affinity hart's FCX — never fabricate remotely. */
+#ifndef ULMK_ARCH_KSTACK_SIZE
+#define ULMK_ARCH_KSTACK_SIZE	0u
+#endif
+
+/* CSA frames come from the affinity CPU's FCX — never fabricate remotely. */
 #define ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU	1
 
 /* =========================================================================

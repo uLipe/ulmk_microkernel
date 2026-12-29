@@ -70,8 +70,8 @@ A tag describes use; it does not authorize access.
 3. Common startup copies kernel data, clears kernel BSS, copies user data
    and clears from `_ulmk_user_data_end` to `_ulmk_user_pool_start`.
    `void ulmk_arch_init(ulmk_boot_info_t *info)` can now use RAM. Install
-   vectors and local CPU state and supply applicable legacy RAM/context-pool
-   fields. `boot_info` lives in `.user_bss`, not on a private kernel stack.
+   vectors and local CPU state. Leave the two legacy context-pool fields
+   zero. `boot_info` lives in `.user_bss`, not on a private kernel stack.
 4. With `ULMK_CONFIG_BOARD_RESOURCES`, startup clears `mem_count`, publishes
    `resources` and `resource_mask`, and clears the available `USER_HEAP`.
    The legacy RAM extent is not a free-memory list.
@@ -118,7 +118,6 @@ void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx, void (*entry)(void *),
 		       void *arg, uintptr_t stack_top, ulmk_privilege_t priv);
 void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to);
 void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx);
-bool ulmk_arch_sched_isr_preempt_deferred(void);
 void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
 			    unsigned int flags);
 ```
@@ -126,8 +125,10 @@ void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
 `ctx_init` prepares the requested privilege and aligned stack. The initial
 PC must reach [ulmk_user_thread_entry](../kernel/init/user_entry.c) under
 the incoming map. It calls `entry(arg)` and `ulmk_thread_exit()` on return.
-`ulmk_arch_csa_pool_init(base, size)` is a compatibility hook, not a
-portable requirement to allocate hardware frames in C.
+The port declares its private stack reserve (`ULMK_ARCH_KSTACK_SIZE`) and
+whether context construction requires CPU-local resources
+(`ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU`). In the latter case, a remote
+thread gets its context on first selection by its own CPU.
 
 The [scheduler](../kernel/sched/sched.c) installs the incoming map and
 passes `&pc->startup_ctx` as `from` on first launch. **Do not require a
@@ -135,11 +136,12 @@ null `from`.** A normal synchronous switch returns only when the outgoing
 thread resumes. Never free live frames; `ctx_free` reclaims port resources
 after the thread is off the CPU.
 
-If `sched_isr_preempt_deferred()` is false, ISR preemption uses the same
-`ctx_switch` as cooperative suspension (`ULMK_SCHED_SWITCH_COOP`). If true,
-`sched_switch(..., ULMK_SCHED_SWITCH_PREEMPT_ISR)` stages the selected
-contexts for **this ISR's assembly epilogue**, never for idle or a later
-thread. The port does not choose the next thread.
+The scheduler calls `ulmk_arch_sched_switch` with `ULMK_SCHED_SWITCH_COOP`
+for launch and cooperative suspension, or `ULMK_SCHED_SWITCH_PREEMPT_ISR`
+for preemption of a running thread by an interrupt. If the outgoing thread
+wins again, there is no port call. ARM and RISC-V switch synchronously;
+TriCore stages ISR preemption for **this interrupt's epilogue**. No port
+chooses the next thread or defers the work to idle.
 
 ## 7. Install only authorized memory
 

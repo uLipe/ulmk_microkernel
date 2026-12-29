@@ -72,8 +72,8 @@ O tipo descreve o uso; não concede acesso.
 3. A rotina comum copia os dados do kernel, zera sua BSS, copia os dados de
    usuário e zera de `_ulmk_user_data_end` a `_ulmk_user_pool_start`.
    `void ulmk_arch_init(ulmk_boot_info_t *info)` já pode usar a RAM. Instale
-   os vetores e o estado local da CPU e preencha os campos legados de RAM e
-   pool de contextos quando aplicáveis. `boot_info` fica em `.user_bss`,
+   os vetores e o estado local da CPU. Mantenha zerados os dois campos
+   legados do pool de contextos. `boot_info` fica em `.user_bss`,
    não na pilha privada do kernel.
 4. Com `ULMK_CONFIG_BOARD_RESOURCES`, a inicialização zera `mem_count`,
    publica `resources` e `resource_mask` e limpa `USER_HEAP` se disponível.
@@ -123,7 +123,6 @@ void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx, void (*entry)(void *),
 		       void *arg, uintptr_t stack_top, ulmk_privilege_t priv);
 void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to);
 void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx);
-bool ulmk_arch_sched_isr_preempt_deferred(void);
 void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
 			    unsigned int flags);
 ```
@@ -131,8 +130,10 @@ void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
 `ctx_init` prepara o privilégio solicitado e a pilha alinhada. O PC inicial
 deve alcançar [ulmk_user_thread_entry](../kernel/init/user_entry.c) no mapa
 de destino. Ela chama `entry(arg)` e, se houver retorno, `ulmk_thread_exit()`.
-`ulmk_arch_csa_pool_init(base, size)` é um hook de compatibilidade; não há
-exigência geral de alocar frames de hardware em C.
+O porte declara a reserva privada de pilha (`ULMK_ARCH_KSTACK_SIZE`) e
+se a montagem do contexto exige recursos locais da CPU
+(`ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU`). Nesse caso, a própria CPU de
+afinidade monta o contexto da thread remota ao selecioná-la pela primeira vez.
 
 O [escalonador](../kernel/sched/sched.c) instala o mapa de destino e passa
 `&pc->startup_ctx` como `from` na primeira execução. **Não exija `from`
@@ -140,11 +141,13 @@ nulo.** Uma troca síncrona normal só retorna quando a thread de origem
 volta a executar. Nunca libere frames ativos; `ctx_free` recupera os recursos
 do porte depois que a thread deixa a CPU.
 
-Se `sched_isr_preempt_deferred()` for falso, a preempção por ISR usa o mesmo
-`ctx_switch` da suspensão cooperativa (`ULMK_SCHED_SWITCH_COOP`). Se for
-verdadeiro, `sched_switch(..., ULMK_SCHED_SWITCH_PREEMPT_ISR)` prepara os
-contextos escolhidos para **o epílogo em assembly desta ISR**, nunca para a
-idle ou outra thread. O porte não escolhe a próxima thread.
+O escalonador chama `ulmk_arch_sched_switch` com `ULMK_SCHED_SWITCH_COOP`
+na primeira execução e na suspensão cooperativa, ou com
+`ULMK_SCHED_SWITCH_PREEMPT_ISR` quando uma interrupção causa a preempção
+da thread em execução. Se a mesma thread vencer, não há chamada ao porte.
+ARM e RISC-V fazem a troca síncrona; TriCore prepara a preempção para
+**o epílogo desta interrupção**. Nenhum porte escolhe a próxima thread
+ou adia o trabalho para a idle.
 
 ## 7. Instale apenas a memória autorizada
 

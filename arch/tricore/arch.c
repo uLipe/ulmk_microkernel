@@ -16,7 +16,7 @@
 #if ULMK_CONFIG_BOARD_RESOURCES && ULMK_ARCH_MPU_EAGER_PHYS
 #include <ulmk/resources.h>
 #endif
-#include <kernel/include/ulmk_printk.h>
+
 /* =========================================================================
  * CPU control
  * ========================================================================= */
@@ -178,17 +178,6 @@ static uint32_t csa_alloc(void)
  * Context management
  * ========================================================================= */
 
-void ulmk_arch_csa_pool_init(uintptr_t pool_base, size_t pool_size)
-{
-	(void)pool_base;
-	(void)pool_size;
-	/*
-	 * The CSA free list is already built by startup.S before ulmk_arch_init()
-	 * is called — startup.S links all frames and writes FCX/LCX.
-	 * This function exists for platforms that need software-side init.
-	 */
-}
-
 extern void ulmk_user_thread_entry(void (*entry)(void *arg), void *arg);
 
 /*
@@ -342,28 +331,17 @@ void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx)
 #endif
 
 ulmk_arch_ctx_t *g_preempt_old_ctx[ULMK_PREEMPT_SLOTS];
-ulmk_arch_ctx_t *g_preempt_new_ctx[ULMK_PREEMPT_SLOTS];
+const ulmk_arch_ctx_t *g_preempt_new_ctx[ULMK_PREEMPT_SLOTS];
 
-bool ulmk_arch_sched_isr_preempt_deferred(void)
+void ulmk_arch_sched_stage_isr(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to)
 {
-	return true;
-}
+	uint32_t cpu = ulmk_arch_cpu_id();
 
-void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
-			    unsigned int flags)
-{
-	uint32_t cpu;
-
-	if (flags == ULMK_SCHED_SWITCH_PREEMPT_ISR) {
-		cpu = ulmk_arch_cpu_id();
-		if (cpu >= (uint32_t)ULMK_PREEMPT_SLOTS)
-			cpu = 0u;
-		g_preempt_old_ctx[cpu] = from;
-		g_preempt_new_ctx[cpu] = (ulmk_arch_ctx_t *)to;
-		return;
+	if (cpu >= (uint32_t)ULMK_PREEMPT_SLOTS) {
+		cpu = 0u;
 	}
-
-	ulmk_arch_ctx_switch(from, to);
+	g_preempt_old_ctx[cpu] = from;
+	g_preempt_new_ctx[cpu] = to;
 }
 
 /* =========================================================================
@@ -1214,6 +1192,7 @@ uint32_t *pcxi_to_csa(uint32_t pcxi)
  * Trap class names for readable panic output.
  * Index == TriCore trap class number (0–7).
  */
+#if ULMK_CONFIG_DEBUG_PRINTK
 static const char * const trap_class_names[] = {
 	"MMU/MPU data",		/* 0 */
 	"internal protection",	/* 1 */
@@ -1224,6 +1203,7 @@ static const char * const trap_class_names[] = {
 	"syscall",		/* 6 — should never reach fault handler */
 	"NMI",			/* 7 */
 };
+#endif
 
 /*
  * PSW of the context that caused the trap — read from the hardware-saved
@@ -1340,11 +1320,15 @@ void ulmk_arch_trap_entry(uint8_t trap_class, uint8_t tin)
 			 "isync"
 			 :: "d"(psw) : "memory");
 
-	ulmk_printk("TRAP class=%u (%s) tin=%u %s\n",
-		  (unsigned)trap_class,
-		  trap_class < 8u ? trap_class_names[trap_class] : "?",
-		  (unsigned)tin,
-		  from_kernel ? "[kernel/ISR]" : "[thread]");
+#if ULMK_CONFIG_DEBUG_PRINTK
+	dump_puts("TRAP class=");
+	dump_u8(trap_class);
+	dump_puts(" (");
+	dump_puts(trap_class < 8u ? trap_class_names[trap_class] : "?");
+	dump_puts(") tin=");
+	dump_u8(tin);
+	dump_puts(from_kernel ? " [kernel/ISR]\n" : " [thread]\n");
+#endif
 
 	ulmk_arch_trap_dump(trap_class, tin);
 

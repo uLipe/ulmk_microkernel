@@ -73,9 +73,10 @@ At syscall or ISR exit, `ulmk_kern_sched_dispatch` calls
 continue. A running thread can continue if there is no pending request
 and no higher-priority candidate. On a switch, the scheduler prepares
 the next context, changes the active protection view and updates `current`.
-`sched_switch_to` uses `ulmk_arch_ctx_switch`; a port that defers ISR
-preemption uses `ulmk_arch_sched_switch` to complete it in the interrupt
-epilogue. The saved context is what lets the server resume inside its
+If the same thread wins, no context changes hands. Otherwise the scheduler
+passes both contexts and the reason to `ulmk_arch_sched_switch`. Only the
+port knows whether to complete preemption in the interrupt epilogue.
+The saved context is what lets the server resume inside its
 [original syscall](syscall.md).
 
 ## Suspension and death have different obligations

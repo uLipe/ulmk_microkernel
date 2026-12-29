@@ -172,12 +172,6 @@ uint32_t ulmk_arch_cycle_read(void)
 extern void _ulmk_thread_trampoline_m(void);
 extern void _ulmk_thread_trampoline_u(void);
 
-void ulmk_arch_csa_pool_init(uintptr_t pool_base, size_t pool_size)
-{
-	(void)pool_base;
-	(void)pool_size;
-}
-
 void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 		      void (*entry)(void *arg), void *arg,
 		      uintptr_t stack_top, ulmk_privilege_t priv)
@@ -203,19 +197,6 @@ void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx)
 {
 	if (ctx)
 		ctx->sp = 0u;
-}
-
-bool ulmk_arch_sched_isr_preempt_deferred(void)
-{
-	return false;
-}
-
-void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
-			    unsigned int flags)
-{
-	(void)flags;
-
-	ulmk_arch_ctx_switch(from, to);
 }
 
 static uint8_t mcause_to_trap_class(uint32_t mcause)

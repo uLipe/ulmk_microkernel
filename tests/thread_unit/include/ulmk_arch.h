@@ -6,7 +6,10 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-typedef struct { uint32_t pcxi; } ulmk_arch_ctx_t;
+#define ULMK_ARCH_KSTACK_SIZE	0u
+#define ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU	0
+
+typedef struct { uint32_t opaque; } ulmk_arch_ctx_t;
 
 /* IRQ control — no-op stubs for single-threaded host tests */
 typedef uint32_t ulmk_arch_irq_key_t;
@@ -55,7 +58,6 @@ typedef struct {
 #define ULMK_REGION_GRANT	6
 
 /* Forward declarations — test file provides implementations */
-void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, ulmk_arch_ctx_t *to);
 void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 		      void (*entry)(void *), void *arg,
 		      uintptr_t stack_top, int priv);

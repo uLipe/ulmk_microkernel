@@ -50,16 +50,13 @@ extern const ulmk_sched_class_t ulmk_bitmap_rt_class;
  * ulmk_sched_init      — initialise scheduler state; call before set_class/start.
  * ulmk_sched_set_class — install a scheduling policy and run its init hook.
  * ulmk_sched_start     — first switch from the startup frame; does not return.
- * ulmk_sched_resched   — immediate pick+switch (cold paths only: boot, panic).
- *                        Prefer trap-exit dispatch for syscall/IRQ handlers.
  */
 void		 ulmk_sched_init(void);
 void		 ulmk_sched_set_class(const ulmk_sched_class_t *cls);
 void		 ulmk_sched_start(void);
-void		 ulmk_sched_resched(void);
 
 /*
- * Mark that trap/ISR exit must switch (yield rotation, explicit preempt).
+ * Request a pick at trap/ISR exit. The same thread may be selected again.
  * Enqueue of a higher-priority thread also sets this automatically.
  */
 void		 ulmk_sched_request_resched(void);

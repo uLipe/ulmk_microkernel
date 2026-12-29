@@ -217,6 +217,12 @@ Fabricate a context for `ulmk_user_thread_entry(entry, arg)` at the requested
 privilege. It exits if the entry returns. First launch saves into a real
 startup context; it need not pass `NULL`. Reclaim only inactive contexts.
 
+Declare `ULMK_ARCH_KSTACK_SIZE` in bytes (zero for no private reserve) and
+`ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU` in `arch_config.h`. Set the latter
+only if a remote creator cannot build the context. Implement both reasons
+for `ulmk_arch_sched_switch` as specified in the [port contract](arch_api_spec.md).
+Keep local interrupts masked until the port's first launch transition.
+
 For a software switch, preserve the full callee-save set and return address,
 store the old SP, load the new SP and unwind the incoming frame. An
 asynchronous trap must also preserve interrupted scratch registers.

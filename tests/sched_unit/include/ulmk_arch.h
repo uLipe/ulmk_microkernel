@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-typedef struct { uint32_t pcxi; } ulmk_arch_ctx_t;
+typedef struct { uint32_t opaque; } ulmk_arch_ctx_t;
 
 /* IRQ control — no-op stubs for single-threaded host tests */
 typedef uint32_t ulmk_arch_irq_key_t;
@@ -61,10 +61,6 @@ typedef struct {
 #define ULMK_REGION_GRANT	6
 
 /* Context — forward declarations; test file provides implementations */
-void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *from, ulmk_arch_ctx_t *to);
-void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
-		      void (*entry)(void *), void *arg,
-		      uintptr_t stack_top, int priv);
 void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx);
 void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 			uint8_t prs);
@@ -72,18 +68,7 @@ void ulmk_arch_mpu_switch(const ulmk_arch_region_t *regions, uint8_t count,
 #define ULMK_SCHED_SWITCH_COOP		0u
 #define ULMK_SCHED_SWITCH_PREEMPT_ISR	1u
 
-static inline bool ulmk_arch_sched_isr_preempt_deferred(void)
-{
-	return false;
-}
-
-static inline void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from,
-					  const ulmk_arch_ctx_t *to,
-					  unsigned int flags)
-{
-	(void)flags;
-
-	ulmk_arch_ctx_switch(from, (ulmk_arch_ctx_t *)to);
-}
+void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
+			    unsigned int flags);
 
 #endif /* ULMK_ARCH_H */

@@ -131,12 +131,6 @@ uint32_t ulmk_arch_cycle_read(void)
  * Context management
  * ========================================================================= */
 
-void ulmk_arch_csa_pool_init(uintptr_t pool_base, size_t pool_size)
-{
-	(void)pool_base;
-	(void)pool_size;
-}
-
 /*
  * Carve a private kernel stack from the top of the thread stack and record the
  * user entry parameters; the fabricated thread is launched lazily by
@@ -169,22 +163,6 @@ void ulmk_arch_ctx_free(ulmk_arch_ctx_t *ctx)
 		ctx->ksp   = 0u;
 		ctx->fresh = 0u;
 	}
-}
-
-bool ulmk_arch_sched_isr_preempt_deferred(void)
-{
-	return false;
-}
-
-/*
- * Cortex-M exceptions run in Handler mode on MSP; the synchronous coroutine
- * switch is safe there.
- */
-void ulmk_arch_sched_switch(ulmk_arch_ctx_t *from, const ulmk_arch_ctx_t *to,
-			    unsigned int flags)
-{
-	(void)flags;
-	ulmk_arch_ctx_switch(from, to);
 }
 
 /* =========================================================================

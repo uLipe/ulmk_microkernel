@@ -120,13 +120,7 @@ _arm_launch_fresh_handler:			/* r1 = to, Handler mode */
 	msr	psp, r2
 	msr	control, r6
 	isb
-	/*
-	 * A fresh thread bypasses the sched_resched frame that would run
-	 * ulmk_arch_cpu_irq_restore, so PRIMASK may still be set from the
-	 * switch's critical section.  Re-enable interrupts here, otherwise the
-	 * thread runs at boosted execution priority and its first SVC escalates
-	 * to a forced HardFault.
-	 */
+	/* Release PRIMASK at exception return; IRQs share the active priority. */
 	cpsie	i
 	ldr	lr, =0xFFFFFFFD
 	bx	lr
@@ -135,6 +129,8 @@ _arm_launch_fresh_handler:			/* r1 = to, Handler mode */
 	ldr	r2, =g_arm_first_launch
 	str	r1, [r2]
 	dsb
+	/* Reset left PRIMASK set. A masked launch SVC escalates to HardFault. */
+	cpsie	i
 	svc	#ULMK_ARCH_SVC_LAUNCH
 0:	b	0b
 	.size _arm_launch_fresh, . - _arm_launch_fresh

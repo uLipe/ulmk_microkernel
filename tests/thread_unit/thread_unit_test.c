@@ -60,11 +60,6 @@ static ulmk_thread_t	*g_recv_removed;
 
 /* ── Arch stubs ────────────────────────────────────────────────────────────── */
 
-void ulmk_arch_ctx_switch(ulmk_arch_ctx_t *f, ulmk_arch_ctx_t *t)
-{
-	(void)f; (void)t;
-}
-
 void ulmk_arch_ctx_init(ulmk_arch_ctx_t *ctx,
 		      void (*entry)(void *), void *arg,
 		      uintptr_t sp, int priv)
@@ -142,7 +137,6 @@ void ulmk_sched_enqueue(ulmk_thread_t *t)
 void ulmk_sched_dequeue(ulmk_thread_t *t)         { (void)t; g_dequeue_count++; }
 void ulmk_sched_enqueue_locked(ulmk_thread_t *t)  { ulmk_sched_enqueue(t); }
 void ulmk_sched_dequeue_locked(ulmk_thread_t *t)  { ulmk_sched_dequeue(t); }
-void ulmk_sched_resched(void)                   { g_schedule_count++; }
 void ulmk_sched_request_resched(void)           { g_schedule_count++; }
 void ulmk_sched_set_dead_for_cleanup(ulmk_thread_t *t) { (void)t; }
 

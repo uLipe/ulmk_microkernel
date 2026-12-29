@@ -17,7 +17,7 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	if (board_console_start(info) == ULMK_TID_INVALID) {
 		ulmk_board_sim_exit(1);
 	}
-	if (csa_ctx_passes == 2u) {
+	if (csa_ctx_passes == 2u && !info->csa_pool_base && !info->csa_pool_size) {
 		board_console_puts("ctx_early_tricore: PASS\n");
 		ulmk_board_sim_exit(0);
 	}

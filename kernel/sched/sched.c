@@ -64,35 +64,30 @@ static void sched_reap_dead(ulmk_thread_t *prev)
 	pc->dead_for_cleanup = NULL;
 }
 
-static void sched_switch_to(ulmk_thread_t *prev, ulmk_thread_t *next)
+static void sched_switch_to(struct ulmk_percpu *pc, ulmk_thread_t *prev,
+			    unsigned int flags)
 {
-	struct ulmk_percpu *pc = ulmk_percpu();
-	ulmk_arch_ctx_t    *from;
-	ulmk_arch_ctx_t    *to;
+	ulmk_thread_t *next = sched_class->pick_next();
 
-	if (!next)
+	if (!next) {
 		next = pc->idle;
+	}
 
-	ulmk_thread_ensure_ctx(next);
-
-	from = prev ? &prev->ctx : &pc->startup_ctx;
-	to   = &next->ctx;
-
-	if (from == to) {
-		pc->current = next;
-		next->state = UL_THREAD_STATE_RUNNING;
-		if (prev && sys_dnode_is_linked(&prev->sched_node)) {
+	if (prev == next) {
+		/* Some policies leave the selected node on the ready queue. */
+		if (sys_dnode_is_linked(&prev->sched_node)) {
 			sched_class->dequeue(prev);
-			prev->state = UL_THREAD_STATE_RUNNING;
 		}
+		prev->state = UL_THREAD_STATE_RUNNING;
 		return;
 	}
 
+	ulmk_thread_ensure_ctx(next);
 	ulmk_sched_mpu_switch(next);
 
 	pc->current = next;
 	next->state = UL_THREAD_STATE_RUNNING;
-	ulmk_arch_ctx_switch(from, to);
+	ulmk_arch_sched_switch(&prev->ctx, &next->ctx, flags);
 }
 
 void ulmk_sched_set_dead_for_cleanup(ulmk_thread_t *th)
@@ -134,22 +129,15 @@ void ulmk_sched_start(void)
 	first->state = UL_THREAD_STATE_RUNNING;
 	pc->online   = true;
 #if ULMK_CONFIG_ENABLE_SMP
-	if (ulmk_arch_cpu_id() != 0u)
+	if (ulmk_arch_cpu_id() != 0u) {
 		ulmk_arch_secondary_mark_ready();
-	/*
-	 * Do not clear needs_resched: CPU0 may have enqueued a remote thread
-	 * between online and the switch below (soft IPI / SETR already out).
-	 */
+	}
 #else
 	pc->needs_resched = false;
 #endif
-	/*
-	 * Do not arm the HW tick here: the first RFE into a virgin userspace
-	 * context races with STM0 on QEMU TriCore and can hang before the
-	 * first root instruction.  Arm on the first trap/syscall instead.
-	 */
 	ulmk_sched_mpu_switch(first);
-	ulmk_arch_ctx_switch(&pc->startup_ctx, &first->ctx);
+	ulmk_arch_sched_switch(&pc->startup_ctx, &first->ctx,
+			       ULMK_SCHED_SWITCH_COOP);
 }
 
 void ulmk_sched_request_resched(void)
@@ -180,18 +168,6 @@ static uint32_t wake_local(void *arg)
 	return 0u;
 }
 #endif
-
-void ulmk_sched_resched(void)
-{
-	struct ulmk_percpu *pc = ulmk_percpu();
-	ulmk_thread_t      *prev = pc->current;
-	ulmk_thread_t      *next;
-
-	pc->needs_resched = false;
-	sched_reap_dead(prev);
-	next = sched_class->pick_next();
-	sched_switch_to(prev, next);
-}
 
 void ulmk_sched_enqueue(ulmk_thread_t *t)
 {
@@ -240,63 +216,37 @@ ulmk_thread_t *ulmk_sched_peek_next(void)
 
 void ulmk_sched_trap_dispatch(bool from_isr)
 {
-	struct ulmk_percpu *pc;
-	ulmk_thread_t      *cur;
+	struct ulmk_percpu *pc = ulmk_percpu();
+	ulmk_thread_t      *cur = pc->current;
 	ulmk_thread_t      *next;
 	bool                want;
 
-	pc = ulmk_percpu();
-	cur = pc->current;
-
-	if (!cur || !sched_class)
+	if (!cur || !sched_class) {
 		return;
+	}
 
 	want = pc->needs_resched;
 	pc->needs_resched = false;
 
 	if (cur->state != UL_THREAD_STATE_RUNNING) {
 		sched_reap_dead(cur);
-		next = sched_class->pick_next();
-		sched_switch_to(cur, next);
+		sched_switch_to(pc, cur, ULMK_SCHED_SWITCH_COOP);
 		return;
 	}
 
 	if (!want) {
 		next = sched_class->peek_next();
-		if (!next || next == cur || next->priority >= cur->priority)
-			return;
-	}
-
-	if (from_isr) {
-		cur->state = UL_THREAD_STATE_READY;
-		if (sys_dnode_is_linked(&cur->sched_node))
-			sched_class->dequeue(cur);
-		sched_class->enqueue(cur);
-
-		if (ulmk_arch_sched_isr_preempt_deferred()) {
-			/* TriCore: stage the CSA handoff, switch on RFE. */
-			next = sched_class->pick_next();
-			ulmk_thread_ensure_ctx(next);
-
-			pc->current = next;
-			next->state = UL_THREAD_STATE_RUNNING;
-			ulmk_sched_mpu_switch(next);
-			ulmk_arch_sched_switch(&cur->ctx, &next->ctx,
-					       ULMK_SCHED_SWITCH_PREEMPT_ISR);
+		if (!next || next == cur || next->priority >= cur->priority) {
 			return;
 		}
-
-		/* Coop coroutine switch (ARM Handler mode / RISC-V trap). */
-		next = sched_class->pick_next();
-		sched_switch_to(cur, next);
-		return;
 	}
 
-	if (sys_dnode_is_linked(&cur->sched_node))
+	if (sys_dnode_is_linked(&cur->sched_node)) {
 		sched_class->dequeue(cur);
+	}
 	cur->state = UL_THREAD_STATE_READY;
 	sched_class->enqueue(cur);
 
-	next = sched_class->pick_next();
-	sched_switch_to(cur, next);
+	sched_switch_to(pc, cur, from_isr ? ULMK_SCHED_SWITCH_PREEMPT_ISR :
+					    ULMK_SCHED_SWITCH_COOP);
 }

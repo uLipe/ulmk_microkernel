@@ -99,7 +99,7 @@ nunca faz sondagens; as trocas ocorrem na saída de syscall ou ISR.
 ### Percursos representativos
 
 **Chamada local, servidor à espera na CPU0.** O cliente entra em trap na
-CPU0. [`ep_call_impl`](../kernel/ipc/ep.c) o associa ao receptor, empresta
+CPU0. O [endpoint](../kernel/ipc/ep.c) o associa ao receptor, empresta
 a prioridade e torna o servidor apto a executar. A saída da trap pode
 selecionar o servidor. A trap de resposta restaura a prioridade e deixa o
 cliente pronto. Não é preciso enviar IPI. Veja a

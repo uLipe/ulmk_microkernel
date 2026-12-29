@@ -361,7 +361,7 @@ void ulmk_kern_irq_attach_fault(void)
 	}
 
 	ulmk_arch_mpu_switch(NULL, 0u, 0u);
-	ulmk_sched_resched();
+	ulmk_sched_request_resched();
 }
 
 /* =========================================================================

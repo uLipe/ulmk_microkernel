@@ -94,13 +94,14 @@
 
 /*
  * Per-thread kernel stack.  Exceptions always run on MSP, so a synchronous
- * coroutine context switch (kernel/ipc/ep.c) needs each thread to own a private
+ * coroutine context switch needs each thread to own a private
  * handler stack; ulmk_arch_ctx_init carves it from the top of the thread stack.
  * Must hold the deepest syscall C chain plus one nested fault frame.
  */
 #ifndef ULMK_ARCH_KSTACK_SIZE
 #define ULMK_ARCH_KSTACK_SIZE	768u
 #endif
+#define ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU	0
 
 /* Software context frame: callee-saved core regs saved on switch. */
 #define ULMK_ARCH_SW_CORE_REGS	8u	/* r4-r11 */

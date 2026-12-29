@@ -77,9 +77,10 @@ Na saída da syscall ou da rotina de interrupção (ISR),
 bloqueada ou morta não pode continuar. Uma thread em execução pode
 prosseguir se não houver pedido de reescalonamento nem candidata mais
 prioritária. Na troca, o escalonador prepara o próximo contexto, muda a
-proteção de memória ativa e atualiza `current`. `sched_switch_to` usa
-`ulmk_arch_ctx_switch`; um porte que adia a preempção na ISR usa
-`ulmk_arch_sched_switch` para concluí-la no epílogo da interrupção.
+proteção de memória ativa e atualiza `current`. Se a mesma thread vencer,
+não há troca de contexto. Caso contrário, o escalonador passa os dois
+contextos e o motivo a `ulmk_arch_sched_switch`. Só o porte sabe se deve
+concluir a preempção no epílogo da interrupção.
 O contexto salvo permite retomar o servidor dentro da
 [syscall original](syscall.md).
 

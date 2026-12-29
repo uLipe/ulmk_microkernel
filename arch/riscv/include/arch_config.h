@@ -17,6 +17,11 @@
 #define ULMK_ARCH_NUM_CPU	1
 #endif
 
+#ifndef ULMK_ARCH_KSTACK_SIZE
+#define ULMK_ARCH_KSTACK_SIZE	0u
+#endif
+#define ULMK_ARCH_CTX_FABRICATE_ON_AFFINITY_CPU	0
+
 #ifndef ULMK_ARCH_HAVE_FPU
 #define ULMK_ARCH_HAVE_FPU	0
 #endif
@@ -142,6 +147,7 @@
 #ifndef ULMK_ARCH_HAVE_CLINT
 #define ULMK_ARCH_HAVE_CLINT	0
 #endif
+#define ULMK_ARCH_HAVE_BOARD_TICK	(!ULMK_ARCH_HAVE_CLINT)
 
 /*
  * Board-owned SMP bring-up / IPI when the SoC has no CLINT MSIP (e.g. ESP32-P4).

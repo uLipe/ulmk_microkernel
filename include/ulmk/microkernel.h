@@ -26,13 +26,13 @@
 #include <ulmk/syscall_wcet.h>
 
 /* =========================================================================
- * Privilege levels (TriCore PSW.IO field)
+ * Privilege levels — the port maps these roles to hardware permissions.
  * ========================================================================= */
 
 typedef enum {
-	ULMK_PRIV_USER   = 0,	/* IO=0: no peripheral access */
-	ULMK_PRIV_DRIVER = 1,	/* IO=1: peripheral access, restricted syscalls */
-	ULMK_PRIV_KERNEL = 2,	/* IO=2: supervisor mode (kernel-internal use only) */
+	ULMK_PRIV_USER   = 0,	/* Application thread */
+	ULMK_PRIV_DRIVER = 1,	/* Eligible for privileged driver operations */
+	ULMK_PRIV_KERNEL = 2,	/* Kernel-internal use only */
 } ulmk_privilege_t;
 
 /* =========================================================================
@@ -120,6 +120,7 @@ typedef struct {
 		size_t    size;
 	} mem[ULMK_BOOT_MAX_MEM_REGIONS];
 	uint32_t  mem_count;
+	/* Reserved for ABI compatibility; zero on all current ports. */
 	uintptr_t csa_pool_base;
 	size_t    csa_pool_size;
 	const ulmk_boot_resource_t *resources;
@@ -218,7 +219,7 @@ typedef bool (*ulmk_irq_attach_fn_t)(void *data);
  * thread and calls this at @c ULMK_PRIV_DRIVER with all capabilities.  It must
  * never return — call ulmk_thread_exit() once bootstrapping is complete.
  *
- * @param info Boot state: available memory regions and CSA pool location.
+ * @param info Boot state: legacy memory descriptors and board resources.
  */
 void ulmk_root_thread(const ulmk_boot_info_t *info);
 
@@ -312,7 +313,7 @@ static inline int ulmk_sleep_cancel(ulmk_tid_t tid)
  * @brief Arm the kernel periodic tick (board bring-up).
  *
  * Called once from board_timer_start() after console IPC is ready so the
- * first userspace RFE is not racing the timer IRQ on sensitive emulators.
+ * first userspace launch cannot race the timer interrupt.
  */
 static inline void ulmk_tick_start(void)
 {
@@ -821,7 +822,7 @@ static inline int ulmk_dcache_clean_invalidate(const void *addr, size_t size)
 
 /**
  * @brief Bind a hardware interrupt to a notification bit.
- * @param srpn  Interrupt priority number / source.
+ * @param srpn  Logical interrupt identifier.
  * @param notif Notification signalled when the IRQ fires (from the ISR).
  * @param bit   Bit index to set in @p notif.
  * @return @c ULMK_OK or an error code.
@@ -881,7 +882,7 @@ static inline int ulmk_irq_ack(uint8_t srpn)
  * Like ulmk_irq_bind() but for on-chip peripherals whose interrupt-source
  * register address is fixed by the SoC; used by board services.
  *
- * @param srpn    Interrupt priority number / source.
+ * @param srpn    Logical interrupt identifier.
  * @param notif   Notification signalled when the IRQ fires.
  * @param bit     Bit index to set in @p notif.
  * @param src_reg Absolute address of the source register; 0 is rejected.
@@ -926,7 +927,7 @@ static inline ulmk_notif_t ulmk_irq_attach(uint8_t srpn,
 }
 
 /**
- * @brief Like @c ulmk_irq_attach but registers a fixed hardware SRC address.
+ * @brief Like @c ulmk_irq_attach but registers a hardware source descriptor.
  */
 static inline ulmk_notif_t ulmk_irq_attach_hw(uint8_t srpn,
 					     ulmk_irq_attach_fn_t fn,
