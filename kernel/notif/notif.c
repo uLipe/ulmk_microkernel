@@ -123,7 +123,7 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 	if (w->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF) {
 		ulmk_recv_or_notif_result_t *rn = w->rn_result_outptr;
 
-		ulmk_ep_recv_queue_remove(w);
+		ulmk_ep_unlink_waiter(w);
 		if (rn) {
 			rn->is_notif   = 1;
 			rn->notif_bits = delivered;
@@ -143,87 +143,19 @@ int notif_signal_impl(ulmk_notif_t notif_id, uint32_t bits)
 	return 0;
 }
 
-int notif_wait_impl(ulmk_notif_t notif_id, uint32_t mask, uint32_t *out)
+static int block_for_bits(ulmk_notif_obj_t *n, uint32_t mask,
+			  uint32_t *out, uint32_t timeout_ticks)
 {
-	ulmk_notif_obj_t *n;
-	ulmk_thread_t    *cur;
-	uint32_t          matched;
-
-	n = ulmk_notif_by_id(notif_id);
-	if (!n || !out) {
-		return -ULMK_EINVAL;
-	}
-
-	matched = n->bits & mask;
-	if (matched) {
-		n->bits &= ~matched;
-		*out = matched;
-		return 0;
-	}
-
-	cur = ulmk_ipc_caller();
-	if (!cur) {
-		return -ULMK_EINVAL;
-	}
-
-	cur->blocked_reason    = UL_BLOCKED_NOTIF;
-	cur->notif_wait_mask   = mask;
-	cur->blocked_notif     = notif_id;
-	cur->notif_bits_outptr = out;
-	cur->block_status      = 0;
-
-	cur->state = UL_THREAD_STATE_BLOCKED;
-	ulmk_sched_dequeue_locked(cur);
-
-	n->waiter    = cur;
-	n->wait_mask = mask;
-
-	matched = n->bits & mask;
-	if (matched) {
-		n->bits   &= ~matched;
-		n->waiter  = NULL;
-		cur->state = UL_THREAD_STATE_READY;
-		cur->blocked_reason = UL_BLOCKED_NONE;
-		cur->blocked_notif  = ULMK_NOTIF_INVALID;
-		ulmk_sched_enqueue_locked(cur);
-		*out = matched;
-		return 0;
-	}
-
-	/* Wake writes *notif_bits_outptr; switch deferred to trap exit. */
-	return 0;
-}
-
-int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
-			    uint32_t *out, uint32_t timeout_ms)
-{
-	ulmk_notif_obj_t *n;
-	ulmk_thread_t *cur;
+	ulmk_thread_t *cur = ulmk_ipc_caller();
 	uint32_t matched;
 
-	if (ulmk_ms_to_ticks(timeout_ms) == 0u)
-		return -ULMK_EINVAL;
-
-	n = ulmk_notif_by_id(notif_id);
-	if (!n || !out) {
-		return -ULMK_EINVAL;
-	}
-
-	matched = n->bits & mask;
-	if (matched) {
-		n->bits &= ~matched;
-		*out = matched;
-		return 0;
-	}
-
-	cur = ulmk_ipc_caller();
 	if (!cur) {
 		return -ULMK_EINVAL;
 	}
 
 	cur->blocked_reason    = UL_BLOCKED_NOTIF;
 	cur->notif_wait_mask   = mask;
-	cur->blocked_notif     = notif_id;
+	cur->blocked_notif     = n->id;
 	cur->notif_bits_outptr = out;
 	cur->block_status      = 0;
 
@@ -246,7 +178,8 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 	}
 
 	/* The IPC owner serializes registration, signal and expiry. */
-	if (ulmk_timeout_arm(cur, timeout_ms, notif_wait_timeout_cb) != ULMK_OK) {
+	if (timeout_ticks &&
+	    ulmk_timeout_arm_ticks(cur, timeout_ticks, notif_wait_timeout_cb) != ULMK_OK) {
 		if (cur->state == UL_THREAD_STATE_BLOCKED &&
 		    cur->blocked_reason == UL_BLOCKED_NOTIF &&
 		    n->waiter == cur) {
@@ -262,17 +195,54 @@ int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
 	return 0;
 }
 
+/* A pending signal needs neither the caller's TCB nor a timeout frame. */
+static inline __attribute__((always_inline))
+int wait_for_bits(ulmk_notif_t notif_id, uint32_t mask,
+		  uint32_t *out, uint32_t timeout_ticks)
+{
+	ulmk_notif_obj_t *n = ulmk_notif_by_id(notif_id);
+	uint32_t matched;
+
+	if (!n || !out) {
+		return -ULMK_EINVAL;
+	}
+	matched = n->bits & mask;
+	if (!matched) {
+		return block_for_bits(n, mask, out, timeout_ticks);
+	}
+	n->bits &= ~matched;
+	*out = matched;
+	return 0;
+}
+
+inline __attribute__((always_inline))
+int notif_wait_impl(ulmk_notif_t notif_id, uint32_t mask, uint32_t *out)
+{
+	return wait_for_bits(notif_id, mask, out, 0u);
+}
+
+inline __attribute__((always_inline))
+int notif_wait_timeout_impl(ulmk_notif_t notif_id, uint32_t mask,
+			    uint32_t *out, uint32_t timeout_ms)
+{
+	uint32_t ticks = ulmk_ms_to_ticks(timeout_ms);
+
+	if (!ticks) {
+		return -ULMK_EINVAL;
+	}
+	return wait_for_bits(notif_id, mask, out, ticks);
+}
+
 uint32_t notif_poll_impl(ulmk_notif_t notif_id, uint32_t mask)
 {
 	ulmk_notif_obj_t *n = ulmk_notif_by_id(notif_id);
-	uint32_t          matched;
+	uint32_t matched;
 
-	if (!n)
+	if (!n) {
 		return 0;
-
-	matched  = n->bits & mask;
+	}
+	matched = n->bits & mask;
 	n->bits &= ~matched;
-
 	return matched;
 }
 
@@ -288,8 +258,9 @@ int notif_destroy_impl(ulmk_notif_t notif_id)
 	n->waiter = NULL;
 	if (w) {
 		ulmk_timeout_disarm(w);
-		if (w->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF)
-			ulmk_ep_recv_queue_remove(w);
+		if (w->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF) {
+			ulmk_ep_unlink_waiter(w);
+		}
 
 		w->blocked_notif  = ULMK_NOTIF_INVALID;
 		w->blocked_ep     = ULMK_EP_INVALID;

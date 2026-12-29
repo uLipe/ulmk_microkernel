@@ -142,7 +142,11 @@ void ulmk_sched_set_dead_for_cleanup(ulmk_thread_t *t) { (void)t; }
 
 /* ── IPC stubs ─────────────────────────────────────────────────────────────── */
 
-void ulmk_ep_recv_queue_remove(ulmk_thread_t *t) { g_recv_removed = t; }
+void ulmk_ep_unlink_waiter(ulmk_thread_t *t)
+{
+	g_recv_removed = t;
+	t->blocked_ep = ULMK_EP_INVALID;
+}
 
 typedef struct ulmk_notif_obj ulmk_notif_obj_t;
 ulmk_notif_obj_t *ulmk_notif_by_id(ulmk_notif_t id)

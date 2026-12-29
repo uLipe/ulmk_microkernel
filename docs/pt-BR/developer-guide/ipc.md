@@ -20,7 +20,7 @@ O sucesso do transporte não garante que a conversão deu certo.
 ## A fila guarda threads
 
 Um endpoint é um ponto de encontro (rendezvous), não uma caixa postal com
-cópias independentes de mensagens. Comece por `ep_call_impl` em
+cópias independentes de mensagens. Chamadas com e sem prazo usam `call_endpoint` em
 [ep.c](../../../kernel/ipc/ep.c). A função registra no TCB do cliente o
 motivo `UL_BLOCKED_IPC_CALL`, o endpoint e o endereço do buffer. Acompanhe
 as duas ordens de chegada:

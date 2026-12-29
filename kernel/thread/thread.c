@@ -402,14 +402,11 @@ static uint32_t detach_waiter(void *arg)
 
 	ulmk_timeout_disarm(th);
 
-	/*
-	 * Drop from IPC queues (send or recv share ipc_node) and clear any
-	 * notif waiter slot before the TCB disappears.
-	 */
 	if (th->blocked_reason == UL_BLOCKED_IPC_CALL ||
 	    th->blocked_reason == UL_BLOCKED_IPC_RECV ||
-	    th->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF)
-		ulmk_ep_recv_queue_remove(th);
+	    th->blocked_reason == UL_BLOCKED_IPC_OR_NOTIF) {
+		ulmk_ep_unlink_waiter(th);
+	}
 
 	if (th->blocked_notif != ULMK_NOTIF_INVALID) {
 		ulmk_notif_obj_t *n = ulmk_notif_by_id(th->blocked_notif);
@@ -427,14 +424,10 @@ static uint32_t detach_waiter(void *arg)
 		peer = ulmk_thread_by_tid(th->ipc_sender);
 		if (peer && peer->state == UL_THREAD_STATE_BLOCKED &&
 		    peer->blocked_reason == UL_BLOCKED_IPC_CALL) {
-			if (sys_dnode_is_linked(&peer->ipc_node)) {
-				sys_dlist_remove(&peer->ipc_node);
-				sys_dnode_init(&peer->ipc_node);
-			}
+			ulmk_ep_unlink_waiter(peer);
 			ulmk_timeout_disarm(peer);
 			peer->block_status   = ULMK_ESRCH;
 			peer->blocked_reason = UL_BLOCKED_NONE;
-			peer->blocked_ep     = ULMK_EP_INVALID;
 			peer->state          = UL_THREAD_STATE_READY;
 			ulmk_sched_enqueue(peer);
 		}

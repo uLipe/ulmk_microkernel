@@ -27,8 +27,8 @@ uint32_t ulmk_ms_to_ticks(uint32_t ms)
 	return (uint32_t)ticks;
 }
 
-static int arm_ticks(ulmk_thread_t *th, uint32_t ticks,
-		     void (*cb)(struct ulmk_timeout *to))
+int ulmk_timeout_arm_ticks(ulmk_thread_t *th, uint32_t ticks,
+			   void (*cb)(struct ulmk_timeout *to))
 {
 	if (!th || !cb || ticks == 0u) {
 		return ULMK_EINVAL;
@@ -42,12 +42,6 @@ static int arm_ticks(ulmk_thread_t *th, uint32_t ticks,
 	(void)ulmk_timer_cancel(&th->timeout);
 	th->timeout.cb = cb;
 	return ulmk_timer_add(&th->timeout, ticks);
-}
-
-int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
-		     void (*cb)(struct ulmk_timeout *to))
-{
-	return arm_ticks(th, ulmk_ms_to_ticks(ms), cb);
 }
 
 void ulmk_timeout_disarm(ulmk_thread_t *th)
@@ -100,7 +94,7 @@ uint32_t ulmk_kern_sleep(uint32_t ms)
 
 	ulmk_sched_dequeue(cur);
 
-	if (arm_ticks(cur, ticks, sleep_timeout_cb) != ULMK_OK) {
+	if (ulmk_timeout_arm_ticks(cur, ticks, sleep_timeout_cb) != ULMK_OK) {
 		if (cur->state == UL_THREAD_STATE_BLOCKED &&
 		    cur->blocked_reason == UL_BLOCKED_SLEEP) {
 			cur->state          = UL_THREAD_STATE_READY;

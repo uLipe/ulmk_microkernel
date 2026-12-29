@@ -75,10 +75,11 @@ ulmk_endpoint_t *ulmk_ep_by_id(ulmk_ep_t id)
 #endif
 }
 
-void ulmk_ep_recv_queue_remove(ulmk_thread_t *th)
+void ulmk_ep_unlink_waiter(ulmk_thread_t *th)
 {
-	if (th->blocked_ep == ULMK_EP_INVALID)
+	if (th->blocked_ep == ULMK_EP_INVALID) {
 		return;
+	}
 
 	if (sys_dnode_is_linked(&th->ipc_node)) {
 		sys_dlist_remove(&th->ipc_node);
@@ -121,17 +122,18 @@ void apply_prio_inherit(ulmk_thread_t *server, ulmk_thread_t *caller)
 }
 
 static inline __attribute__((always_inline))
-void clear_server_block(ulmk_thread_t *server)
+void clear_endpoint_wait(ulmk_thread_t *waiter)
 {
-	server->blocked_reason = UL_BLOCKED_NONE;
-	server->blocked_ep     = ULMK_EP_INVALID;
+	waiter->blocked_reason = UL_BLOCKED_NONE;
+	waiter->blocked_ep = ULMK_EP_INVALID;
 
-	if (server->blocked_notif != ULMK_NOTIF_INVALID) {
-		ulmk_notif_obj_t *n = ulmk_notif_by_id(server->blocked_notif);
+	if (waiter->blocked_notif != ULMK_NOTIF_INVALID) {
+		ulmk_notif_obj_t *n = ulmk_notif_by_id(waiter->blocked_notif);
 
-		if (n && n->waiter == server)
+		if (n && n->waiter == waiter) {
 			n->waiter = NULL;
-		server->blocked_notif = ULMK_NOTIF_INVALID;
+		}
+		waiter->blocked_notif = ULMK_NOTIF_INVALID;
 	}
 }
 
@@ -159,12 +161,12 @@ void prepare_server_delivery(ulmk_thread_t *server,
 
 	server->ipc_sender = caller->tid;
 	apply_prio_inherit(server, caller);
-	clear_server_block(server);
+	clear_endpoint_wait(server);
 
 	/*
 	 * Copy through the TCB as well as the userspace outptr so a
 	 * cross-CPU writer never depends solely on the remote stack window
-	 * remaining mapped in the caller's PMP view.
+	 * remaining mapped in the caller's address space.
 	 */
 	server->ipc_msg = *msg;
 	if (server->ipc_msg_outptr) {
@@ -189,25 +191,11 @@ void prepare_server_delivery(ulmk_thread_t *server,
 
 static void wake_blocked_on_destroy(ulmk_thread_t *th, int status)
 {
+	/* ipc_pop_head already detached the node from its endpoint. */
 	ulmk_timeout_disarm(th);
-
-	if (sys_dnode_is_linked(&th->ipc_node)) {
-		sys_dlist_remove(&th->ipc_node);
-		sys_dnode_init(&th->ipc_node);
-	}
-
-	if (th->blocked_notif != ULMK_NOTIF_INVALID) {
-		ulmk_notif_obj_t *n = ulmk_notif_by_id(th->blocked_notif);
-
-		if (n && n->waiter == th)
-			n->waiter = NULL;
-		th->blocked_notif = ULMK_NOTIF_INVALID;
-	}
-
-	th->block_status     = status;
-	th->blocked_reason   = UL_BLOCKED_NONE;
-	th->blocked_ep       = ULMK_EP_INVALID;
-	th->state            = UL_THREAD_STATE_READY;
+	clear_endpoint_wait(th);
+	th->block_status = status;
+	th->state = UL_THREAD_STATE_READY;
 	ulmk_sched_enqueue(th);
 }
 
@@ -221,7 +209,7 @@ static void ep_call_timeout_cb(struct ulmk_timeout *to)
 		return;
 	}
 
-	ulmk_ep_recv_queue_remove(th);
+	ulmk_ep_unlink_waiter(th);
 	th->block_status   = ULMK_ETIMEOUT;
 	th->blocked_reason = UL_BLOCKED_NONE;
 	th->state          = UL_THREAD_STATE_READY;
@@ -232,110 +220,85 @@ static void ep_call_timeout_cb(struct ulmk_timeout *to)
  * Core implementation (_impl functions — native pointer types)
  * ========================================================================= */
 
-int ep_call_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg)
+static void rollback_queued_call(ulmk_thread_t *caller)
+{
+	/* After delivery the server still owns the reply, even if arming failed. */
+	if (caller->state != UL_THREAD_STATE_BLOCKED ||
+	    caller->blocked_reason != UL_BLOCKED_IPC_CALL ||
+	    !sys_dnode_is_linked(&caller->ipc_node)) {
+		return;
+	}
+	ulmk_ep_unlink_waiter(caller);
+	caller->blocked_reason = UL_BLOCKED_NONE;
+	caller->ipc_msg_outptr = NULL;
+	caller->state = UL_THREAD_STATE_READY;
+	ulmk_sched_enqueue_locked(caller);
+}
+
+static int call_endpoint(ulmk_ep_t ep_id, ulmk_msg_t *msg, uint32_t timeout_ticks)
 {
 	ulmk_endpoint_t *ep;
-	ulmk_thread_t   *cur;
-	ulmk_thread_t   *srv = NULL;
+	ulmk_thread_t *caller;
+	ulmk_thread_t *server;
+	int rc = 0;
 
-	if (!msg)
+	if (!msg) {
 		return -ULMK_EINVAL;
-
+	}
 	ep = ulmk_ep_by_id(ep_id);
 	if (!ep) {
 		return -ULMK_EINVAL;
 	}
 
-	cur = ulmk_ipc_caller();
-	if (!cur) {
+	caller = ulmk_ipc_caller();
+	if (!caller) {
 		return -ULMK_EINVAL;
 	}
 
-	cur->ipc_sender     = ULMK_TID_INVALID;
-	cur->blocked_reason = UL_BLOCKED_IPC_CALL;
-	cur->blocked_ep     = ep_id;
-	/* Stage request/reply in the caller's userspace buffer (no TCB copy). */
-	cur->ipc_msg_outptr = msg;
-	cur->block_status   = 0;
+	caller->ipc_sender = ULMK_TID_INVALID;
+	caller->blocked_reason = UL_BLOCKED_IPC_CALL;
+	caller->blocked_ep = ep_id;
+	caller->ipc_msg_outptr = msg;
+	caller->block_status = 0;
 
-	if (!sys_dlist_is_empty(&ep->recv_queue)) {
-		srv = ipc_pop_head(&ep->recv_queue);
-		prepare_server_delivery(srv, cur, msg);
-		srv->state = UL_THREAD_STATE_READY;
+	server = ipc_pop_head(&ep->recv_queue);
+	if (server) {
+		prepare_server_delivery(server, caller, msg);
+		server->state = UL_THREAD_STATE_READY;
 	} else {
-		ipc_enqueue_tail(&ep->send_queue, cur);
+		ipc_enqueue_tail(&ep->send_queue, caller);
 	}
 
-	cur->state = UL_THREAD_STATE_BLOCKED;
-	ulmk_sched_dequeue(cur);
-	if (srv)
-		ulmk_sched_enqueue(srv);
-	/*
-	 * Reply (or destroy error) is resolved after trap-exit switch: reply
-	 * writes *ipc_msg_outptr; ulmk_kern_syscall_ret_resolve() picks up
-	 * block_status on resume.
-	 */
-	return 0;
+	caller->state = UL_THREAD_STATE_BLOCKED;
+	if (timeout_ticks &&
+	    ulmk_timeout_arm_ticks(caller, timeout_ticks, ep_call_timeout_cb) != ULMK_OK) {
+		rollback_queued_call(caller);
+		rc = -ULMK_EINVAL;
+	}
+	ulmk_sched_dequeue(caller);
+	if (server) {
+		ulmk_sched_enqueue(server);
+	}
+	return rc;
 }
 
+/* Keep a single call frame between the ABI wrappers and the rendezvous. */
+inline __attribute__((always_inline))
+int ep_call_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg)
+{
+	return call_endpoint(ep_id, msg, 0u);
+}
+
+inline __attribute__((always_inline))
 int ep_call_timeout_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg,
 			 uint32_t timeout_ms)
 {
-	ulmk_endpoint_t *ep;
-	ulmk_thread_t *cur;
-	ulmk_thread_t *srv = NULL;
+	uint32_t ticks = ulmk_ms_to_ticks(timeout_ms);
 
-	if (!msg || ulmk_ms_to_ticks(timeout_ms) == 0u)
-		return -ULMK_EINVAL;
-
-	ep = ulmk_ep_by_id(ep_id);
-	if (!ep) {
+	if (!ticks) {
 		return -ULMK_EINVAL;
 	}
-
-	cur = ulmk_ipc_caller();
-	if (!cur) {
-		return -ULMK_EINVAL;
-	}
-
-	cur->ipc_sender     = ULMK_TID_INVALID;
-	cur->blocked_reason = UL_BLOCKED_IPC_CALL;
-	cur->blocked_ep     = ep_id;
-	cur->ipc_msg_outptr = msg;
-	cur->block_status   = 0;
-
-	if (!sys_dlist_is_empty(&ep->recv_queue)) {
-		srv = ipc_pop_head(&ep->recv_queue);
-		prepare_server_delivery(srv, cur, msg);
-		srv->state = UL_THREAD_STATE_READY;
-	} else {
-		ipc_enqueue_tail(&ep->send_queue, cur);
-	}
-
-	cur->state = UL_THREAD_STATE_BLOCKED;
-	if (ulmk_timeout_arm(cur, timeout_ms, ep_call_timeout_cb) != ULMK_OK) {
-		/*
-		 * Abort only if still queued as caller.  If the server already
-		 * took the request, leave the rendezvous without a timeout.
-		 */
-		if (cur->state == UL_THREAD_STATE_BLOCKED &&
-		    cur->blocked_reason == UL_BLOCKED_IPC_CALL &&
-		    sys_dnode_is_linked(&cur->ipc_node)) {
-			ulmk_ep_recv_queue_remove(cur);
-			cur->blocked_reason = UL_BLOCKED_NONE;
-			cur->ipc_msg_outptr = NULL;
-			cur->state          = UL_THREAD_STATE_READY;
-			ulmk_sched_enqueue_locked(cur);
-		}
-		ulmk_sched_dequeue(cur);
-		if (srv)
-			ulmk_sched_enqueue(srv);
-		return -ULMK_EINVAL;
-	}
-	ulmk_sched_dequeue(cur);
-	if (srv)
-		ulmk_sched_enqueue(srv);
-	return 0;
+	return call_endpoint(ep_id, msg, ticks);
 }
 
 int ep_recv_impl(ulmk_ep_t ep_id, ulmk_msg_t *msg, ulmk_tid_t *sender)
@@ -418,34 +381,14 @@ int ep_reply_recv_impl(ulmk_ep_t ep_id, ulmk_tid_t sender_tid,
 		       const ulmk_msg_t *reply, ulmk_msg_t *next,
 		       ulmk_tid_t *next_sender)
 {
-	ulmk_endpoint_t *ep;
-	ulmk_thread_t   *cur;
-	ulmk_thread_t   *caller;
-
-	if (!next)
+	if (!next) {
 		return -ULMK_EINVAL;
-
-	if (sender_tid != ULMK_TID_INVALID)
-		ep_reply_impl(sender_tid, reply);
-
-	ep = ulmk_ep_by_id(ep_id);
-	if (!ep)
-		return -ULMK_EINVAL;
-
-	cur = ulmk_ipc_caller();
-	if (!cur)
-		return -ULMK_EINVAL;
-
-	if (!sys_dlist_is_empty(&ep->send_queue)) {
-		caller = ipc_pop_head(&ep->send_queue);
-		*next = *caller_request(caller);
-		cur->ipc_sender = caller->tid;
-		apply_prio_inherit(cur, caller);
-		if (next_sender)
-			*next_sender = caller->tid;
-		return 0;
 	}
 
+	if (sender_tid != ULMK_TID_INVALID) {
+		/* A vanished caller does not cancel the next receive. */
+		(void)ep_reply_impl(sender_tid, reply);
+	}
 	return ep_recv_impl(ep_id, next, next_sender);
 }
 

@@ -23,11 +23,8 @@ typedef struct ulmk_endpoint {
 int           ulmk_ep_init(ulmk_endpoint_t *ep, ulmk_ep_t id);
 ulmk_endpoint_t *ulmk_ep_by_id(ulmk_ep_t id);
 
-/*
- * Remove @th from the recv_queue of the endpoint it is blocking on.
- * Used by ulmk_kern_thread_kill to avoid dangling queue entries.
- */
-void          ulmk_ep_recv_queue_remove(ulmk_thread_t *th);
+/* Both endpoint queues share ipc_node. A delivered caller is already off-list. */
+void          ulmk_ep_unlink_waiter(ulmk_thread_t *th);
 
 /*
  * Core IPC logic with native pointer types.

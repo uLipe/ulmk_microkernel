@@ -20,8 +20,8 @@ success alone does not mean the conversion succeeded.
 ## The queue holds threads
 
 An endpoint is a rendezvous, not a mailbox full of independent message
-copies. Start at `ep_call_impl` in [ep.c](../../../kernel/ipc/ep.c).
-It records `UL_BLOCKED_IPC_CALL`, the endpoint and the client's buffer
+copies. Timed and untimed calls share `call_endpoint` in
+[ep.c](../../../kernel/ipc/ep.c). It records `UL_BLOCKED_IPC_CALL`, the endpoint and the client's buffer
 address in the TCB. Follow the two possible arrival orders:
 
 * **Client first.** The kernel appends the client's `ipc_node` to

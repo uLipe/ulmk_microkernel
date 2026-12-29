@@ -147,7 +147,8 @@ ulmk_thread_t *ulmk_thread_by_tid(ulmk_tid_t tid)
 	return th;
 }
 
-/* ── Timeout stubs (IPC unit does not exercise the wheel) ─────────────── */
+/* Drive expiry explicitly, without a timing wheel. */
+static int arm_result;
 
 uint32_t ulmk_ms_to_ticks(uint32_t ms)
 {
@@ -156,19 +157,22 @@ uint32_t ulmk_ms_to_ticks(uint32_t ms)
 	return ms ? ms : 1u;
 }
 
-int ulmk_timeout_arm(ulmk_thread_t *th, uint32_t ms,
-		     void (*cb)(struct ulmk_timeout *to))
+int ulmk_timeout_arm_ticks(ulmk_thread_t *th, uint32_t ticks,
+			   void (*cb)(struct ulmk_timeout *to))
 {
-	(void)ms;
-	(void)cb;
-	if (!th)
+	if (!ticks) {
 		return ULMK_EINVAL;
+	}
+	if (arm_result != ULMK_OK) {
+		return arm_result;
+	}
+	th->timeout.cb = cb;
 	return ULMK_OK;
 }
 
 void ulmk_timeout_disarm(ulmk_thread_t *th)
 {
-	(void)th;
+	th->timeout.cb = NULL;
 }
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */
@@ -228,6 +232,7 @@ static void reset_pools(void)
 	g_tpool_idx = 0;
 	g_reg_count = 0;
 	g_current   = NULL;
+	arm_result = ULMK_OK;
 	reset_counters();
 }
 
@@ -340,6 +345,70 @@ static void test_ep_call_slow_path_no_server(void)
 						ipc_node) == caller);
 	/* Deferred switch — no mid-handler resched. */
 	ASSERT(g_schedule_count == 0);
+}
+
+static void test_call_timeout_unlinks_only_expired_sender(void)
+{
+	ulmk_msg_t msg = { .label = 42u };
+	ulmk_msg_t next = { .label = 43u };
+	ulmk_thread_t *first;
+	ulmk_thread_t *second;
+	ulmk_endpoint_t *ep;
+
+	reset_pools();
+	ep = ulmk_ep_by_id(ulmk_kern_ep_create());
+	first = make_thread(5);
+	second = make_thread(6);
+	g_current = first;
+	ASSERT(ep_call_timeout_impl(ep->id, &msg, 0u) == 0);
+	g_current = second;
+	ASSERT(ep_call_impl(ep->id, &next) == 0);
+	ASSERT(first->timeout.cb != NULL);
+	first->timeout.cb(&first->timeout);
+	ASSERT(first->block_status == ULMK_ETIMEOUT);
+	ASSERT(first->blocked_ep == ULMK_EP_INVALID);
+	ASSERT(first->state == UL_THREAD_STATE_READY);
+	ASSERT(!sys_dnode_is_linked(&first->ipc_node));
+	ASSERT(g_enqueue_count == 1);
+	g_current = make_thread(20);
+	ASSERT(ep_recv_impl(ep->id, &msg, NULL) == 0);
+	ASSERT(msg.label == 43u && g_current->ipc_sender == second->tid);
+	ASSERT(sys_dlist_is_empty(&ep->send_queue));
+}
+
+static void test_call_arm_failure_before_and_after_delivery(void)
+{
+	ulmk_msg_t msg = { .label = 42u };
+	ulmk_msg_t received = {0};
+	ulmk_thread_t *caller;
+	ulmk_thread_t *server;
+	ulmk_endpoint_t *ep;
+
+	reset_pools();
+	ep = ulmk_ep_by_id(ulmk_kern_ep_create());
+	caller = make_thread(5);
+	server = make_thread(20);
+	g_current = caller;
+	arm_result = ULMK_EINVAL;
+	ASSERT(ep_call_timeout_impl(ep->id, &msg, 3u) == -ULMK_EINVAL);
+	ASSERT(sys_dlist_is_empty(&ep->send_queue));
+	ASSERT(caller->blocked_reason == UL_BLOCKED_NONE);
+	ASSERT(caller->ipc_msg_outptr == NULL);
+	ASSERT(caller->state == UL_THREAD_STATE_READY);
+
+	g_current = server;
+	ASSERT(ep_recv_impl(ep->id, &received, NULL) == 0);
+	g_current = caller;
+	ASSERT(ep_call_timeout_impl(ep->id, &msg, 3u) == -ULMK_EINVAL);
+	ASSERT(received.label == 42u);
+	ASSERT(server->state == UL_THREAD_STATE_READY);
+	ASSERT(server->priority == caller->priority);
+	ASSERT(caller->state == UL_THREAD_STATE_BLOCKED);
+	ASSERT(caller->ipc_msg_outptr == &msg);
+	g_current = server;
+	ASSERT(ep_reply_impl(caller->tid, &received) == 0);
+	ASSERT(caller->state == UL_THREAD_STATE_READY);
+	ASSERT(server->priority == 20u);
 }
 
 /* ── ep_recv ───────────────────────────────────────────────────────────── */
@@ -617,6 +686,31 @@ static void test_notif_signal_wakes_waiter(void)
 
 /* ── notif_wait ────────────────────────────────────────────────────────── */
 
+static void test_notif_timed_wait(void)
+{
+	uint32_t bits = 0u;
+	ulmk_notif_obj_t *n;
+
+	reset_pools();
+	n = ulmk_notif_by_id(ulmk_kern_notif_create());
+	g_current = make_thread(10);
+	ASSERT(notif_signal_impl(n->id, 3u) == 0);
+	ASSERT(notif_wait_timeout_impl(n->id, 1u, &bits, UINT32_MAX) == -ULMK_EINVAL);
+	ASSERT(n->bits == 3u && !n->waiter);
+	ASSERT(notif_wait_timeout_impl(n->id, 1u, &bits, 0u) == 0);
+	ASSERT(bits == 1u && n->bits == 2u && !g_current->timeout.cb);
+	arm_result = ULMK_EINVAL;
+	ASSERT(notif_wait_timeout_impl(n->id, 1u, &bits, 3u) == -ULMK_EINVAL);
+	ASSERT(!n->waiter && !g_current->notif_bits_outptr);
+	ASSERT(g_current->state == UL_THREAD_STATE_READY);
+	arm_result = ULMK_OK;
+	ASSERT(notif_wait_timeout_impl(n->id, 1u, &bits, 0u) == 0);
+	ASSERT(n->waiter == g_current && g_current->timeout.cb);
+	g_current->timeout.cb(&g_current->timeout);
+	ASSERT(g_current->block_status == ULMK_ETIMEOUT);
+	ASSERT(!n->waiter && n->bits == 2u);
+}
+
 static void test_notif_wait_invalid(void)
 {
 	uint32_t bits;
@@ -877,7 +971,7 @@ static void test_kill_removes_from_recv_queue(void)
 	srv->blocked_ep     = 0;
 	ipc_test_enqueue_recv(ep, srv);
 
-	ulmk_ep_recv_queue_remove(srv);
+	ulmk_ep_unlink_waiter(srv);
 
 	ASSERT(sys_dlist_is_empty(&ep->recv_queue));
 	ASSERT(!sys_dnode_is_linked(&srv->ipc_node));
@@ -897,6 +991,8 @@ int main(void)
 	RUN(test_ep_call_null_msg);
 	RUN(test_ep_call_fast_path_server_waiting);
 	RUN(test_ep_call_slow_path_no_server);
+	RUN(test_call_timeout_unlinks_only_expired_sender);
+	RUN(test_call_arm_failure_before_and_after_delivery);
 
 	RUN(test_ep_recv_invalid_ep);
 	RUN(test_ep_recv_null_msg);
@@ -922,6 +1018,7 @@ int main(void)
 	RUN(test_notif_signal_wakes_waiter);
 
 	RUN(test_notif_wait_invalid);
+	RUN(test_notif_timed_wait);
 	RUN(test_notif_wait_null_out);
 	RUN(test_notif_wait_fast_path);
 	RUN(test_notif_wait_slow_path);
