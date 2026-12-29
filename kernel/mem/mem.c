@@ -62,7 +62,13 @@ _Static_assert(BANK_SIZE <= UINT32_MAX - BANK_BASE, "USER_HEAP wraps");
 /* Occupancy only: no placement decisions or free lists in the kernel. */
 static uint32_t UL_KERNEL_BSS claims[(BANK_SIZE / GRANULE + 31u) / 32u];
 
-static bool claim_range(uintptr_t addr, size_t size, bool release)
+enum claim_action {
+	CLAIM_RESERVE,
+	CLAIM_RELEASE,
+};
+
+/* Caller holds the area lock. On conflict undo only our completed words. */
+static bool claim_range(uintptr_t addr, size_t size, enum claim_action action)
 {
 	uint32_t start = (addr - BANK_BASE) / GRANULE;
 	uint32_t end = start + size / GRANULE;
@@ -76,11 +82,11 @@ static bool claim_range(uintptr_t addr, size_t size, bool release)
 		if (i == last) {
 			mask &= UINT32_MAX >> (31u - ((end - 1u) % 32u));
 		}
-		if (release) {
+		if (action == CLAIM_RELEASE) {
 			claims[i] &= ~mask;
 		} else if (claims[i] & mask) {
 			if (i != first) {
-				claim_range(addr, (i * 32u - start) * GRANULE, true);
+				claim_range(addr, (i * 32u - start) * GRANULE, CLAIM_RELEASE);
 			}
 			return false;
 		} else {
@@ -103,13 +109,13 @@ static int claim_area(ulmk_thread_t *cur, uintptr_t addr, size_t size, uint32_t 
 		return ULMK_EINVAL;
 	}
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
-	if (!claim_range(addr, size, false)) {
+	if (!claim_range(addr, size, CLAIM_RESERVE)) {
 		rc = ULMK_ENOSPC;
 	} else {
 		rc = ulmk_area_insert(&cur->areas, addr, size, perms & MEM_PERMS,
 				      ULMK_REGION_HEAP, ULMK_AREA_BACKED, NULL, NULL);
 		if (rc != ULMK_OK) {
-			claim_range(addr, size, true);
+			claim_range(addr, size, CLAIM_RELEASE);
 		}
 	}
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
@@ -133,7 +139,7 @@ static void release_claim(const struct ulmk_area *a)
 	} while (size);
 
 	key = ulmk_arch_spin_lock_irqsave(&g_ulmk_lock_area);
-	claim_range(a->base, a->size, true);
+	claim_range(a->base, a->size, CLAIM_RELEASE);
 	ulmk_arch_spin_unlock_irqrestore(&g_ulmk_lock_area, key);
 }
 #endif
