@@ -24,14 +24,19 @@ request.
 Use the sibling repository `ulmk_assymetric` (spelled that way) and the
 Docker image prepared in [lesson 01](01-hello.md). Start at the root of
 `ulmk` on the host. The subshell changes directories only for this experiment.
-The kernel is mounted read-only; the AMP repository receives the build files.
+Both trees are read-only. The build stays in the container. Use a kernel
+checkout with `HAVE_IN_PLACE_DATA` support.
 
 ```sh
 (
   cd ../ulmk_assymetric || exit 1
   docker run --rm --user "$(id -u):$(id -g)" \
-    -v "$PWD:/amp" -v "$(realpath ../ulmk):/workspace:ro" \
-    -w /amp ulipe-microkernel:dev make dual_ulmk
+    -v "$PWD:/amp:ro" -v "$PWD/../ulmk:/workspace:ro" \
+    -w /amp ulipe-microkernel:dev bash -ec '
+      cmake -S tests/qemu -B /tmp/amp-qemu -G Ninja
+      cmake --build /tmp/amp-qemu
+      ctest --test-dir /tmp/amp-qemu -V -R "^dual_ulmk$"
+    '
 )
 ```
 
@@ -39,22 +44,22 @@ Look for `DUAL_ULMK: QEMU local calls=128` and `DUAL_ULMK: QEMU remote calls=128
 each with its own `elapsed_us=`, followed by `DUAL_ULMK: PASS`. The command
 should exit with status 0. There's no fixed time to reproduce.
 
-![make dual_ulmk comparing local and remote echo calls in RISC-V QEMU](../../assets/animations/10-amp.gif)
+![Local and remote echo calls in RISC-V QEMU](../../assets/animations/10-amp.gif)
 
-[Transcript](../../assets/animations/10-amp.txt) · Recorded excerpt with edited pauses.
+[Transcript](../../assets/animations/10-amp.txt) · Earlier build commands; compare the guest output.
 
 ## Where does local IPC end?
 
 The following paths start at `../ulmk_assymetric/`.
 
-1. The `Makefile` starts `build/host/host.elf` and loads
-   `build/remote_ulmk/remote_ulmk.elf` on hart 1. `-smp 2` provides two
+1. `tests/qemu/CMakeLists.txt` defines a test that starts `host.elf` on
+   hart 0 and loads `remote_ulmk.elf` on hart 1. `-smp 2` provides two
    harts to QEMU; it doesn't require them to share a scheduler.
-2. In `ports/qemu_riscv/host/host.c`, `echo_call` selects `ulmk_ep_call`
+2. In `tests/qemu/boards/host/host.c`, `echo_call` selects `ulmk_ep_call`
    for the local service or `amp_ulmk_call` for the imported one. `benchmark`
    checks the transport return code, service status and contents of each
    echo. Counting replies without comparing data wouldn't be enough.
-3. In `ports/qemu_riscv/remote_ulmk/remote.c`, `adapter` calls
+3. In `tests/qemu/boards/remote_ulmk/remote.c`, `adapter` calls
    `echo_server` through an endpoint **in the second image**. Only the
    adapter waits for the service; the transport thread keeps managing the link.
 
@@ -62,14 +67,18 @@ The following paths start at `../ulmk_assymetric/`.
 
 **Hypothesis.** The same client can receive an echo from bare-metal firmware.
 
-**Procedure.** Repeat the block replacing `make dual_ulmk` with
-`make hello_remote`. In the `Makefile`, compare the ELF passed to
-`-device loader` for each target.
+**Procedure.** Repeat the block replacing `^dual_ulmk$` with `^hello_remote$`.
+Compare the ELF passed to `-device loader` in the two verbose CTest logs.
+The second run loads `hello_remote1.elf` from `tests/qemu/baremetal/` sources.
 
 **Check.** The host stays the same; the ELF on hart 1 changes. Look for
 both counts of 128 and `DUAL_ULMK: PASS`. If you see `rc=-5`, first check
 whether the remote image was loaded on the right hart. The report name
 comes from the host; it doesn't identify which firmware replied.
+
+For a simpler one-word call outside ulmk, compare `samples/hello_remote/host/hello.c`
+with `samples/hello_remote/remote/echo.c` in the AMP tree. `samples/remote_service/`
+shows how Zephyr keeps sampling across two sessions in a single simulator image.
 
 Read `../ulmk_assymetric/docs/ipc_spec.md` and compare the
 [SMP specification](../../smp_spec.md) with the [local API](../../api_spec.md).
