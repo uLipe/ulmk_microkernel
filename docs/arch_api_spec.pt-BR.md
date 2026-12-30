@@ -412,11 +412,11 @@ Safety WDT, heap do anfitrião nem periféricos compartilhados. Escalonamento,
 roda e troca na ISR usam a CPU0 lógica; roteie as linhas para a CPU física
 antes do vínculo.
 
-O exemplo externo `tc275_lite/amp/dual_ulmk` mantém a CPU1 parada, usa STM0
-para CPU0, STM1 para CPU2 e GPSR21/GPSR01 para sinalização entre imagens.
-Nesse perfil o STM2 só mede o tempo decorrido. O teste
-inicial verifica objetos e configurações inválidas; o hardware deve confirmar
-tick, preempção e IPC.
+Os perfis `DUAL-UP` e `DUAL-BENCH` em `ulmk_assymetric/tests/tc275/`
+usam o port da CPU2 em `ulmk_boards/tc275_lite/amp/remote/`. A CPU1 fica
+parada. STM0 gera o tick da CPU0, STM1 o da CPU2 e GPSR21/GPSR01 sinalizam
+mensagens. STM2 só mede o tempo decorrido. O teste inicial verifica objetos
+e configurações inválidas; o hardware deve confirmar tick, preempção e IPC.
 
 ## 14. Particularidades do RV32
 

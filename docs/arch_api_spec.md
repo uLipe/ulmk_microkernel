@@ -394,10 +394,11 @@ watchdog hook; initialize only local watchdog/EndInit, not PLL, Safety WDT,
 host heap or shared peripherals. Scheduling, wheel and ISR handoff use
 logical CPU0; pre-route hardware lines to the physical CPU.
 
-The external `tc275_lite/amp/dual_ulmk` example parks CPU1, uses STM0 for
-CPU0, STM1 for CPU2 and GPSR21/GPSR01 for doorbells. STM2 measures elapsed
-time only. The early case checks objects
-and invalid configurations; hardware must confirm tick, preemption and IPC.
+The `DUAL-UP` and `DUAL-BENCH` profiles in `ulmk_assymetric/tests/tc275/`
+use the CPU2 port in `ulmk_boards/tc275_lite/amp/remote/`. CPU1 stays
+parked. STM0 ticks CPU0, STM1 ticks CPU2 and GPSR21/GPSR01 signal messages.
+STM2 measures elapsed time only. The early case checks objects and invalid
+configurations; hardware must confirm tick, preemption and IPC.
 
 ## 14. RV32 implementation notes
 

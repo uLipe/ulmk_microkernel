@@ -162,7 +162,12 @@ jobs:
               make -C /ulmk_apps/tests ULMK=/workspace LINUM=/ulmk_boards/witte_linum gen_config run
               make -C /ulmk_boards/tc275_lite/tests/driver_unit gen_config run
               make -C /ulmk_boards/tc275_lite/drivers/gpsr/tests gen_config run
-              make -C /ulmk_boards/tc275_lite/amp/tests gen_config run
+              make -C /amp/tests/tc275/unit gen_config run
+              for profile in DUAL-UP DUAL-BENCH UP SMP2; do
+                cmake -S /amp/tests/tc275 -B "/tmp/amp-$profile" -G Ninja \
+                  -DBSP=/ulmk_boards/tc275_lite -DPROFILE="$profile"
+                cmake --build "/tmp/amp-$profile" --parallel 4
+              done
               for name in board_start hil_sessions ipc_codecs linum_native \
                           linum_transfers portable tc275_transfers; do
                 test -f "/ulmk_boards/tests/$name/Makefile"
