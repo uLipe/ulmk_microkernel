@@ -46,12 +46,25 @@ run: all
 	$(BOOT) > build/off.log
 	grep -Fx 'ulmk: kernel entry' build/off.log
 	! grep -aF 'ulmk Microkernel v' build/ulmk
-	$(CONFIGURE) -DULMK_CONFIG_BOOT_BANNER=2 -DULMK_CONFIG_DEBUG_PRINTK=0
+	$(CONFIGURE) -UULMK_CONFIG_BOOT_BANNER -DULMK_CONFIG_DEBUG_PRINTK=0
 	cmake --build build
 	$(BOOT) > build/quiet.log
-	! grep -aF 'ulmk Microkernel v' build/ulmk
+	test "$$(grep -c '^ulmk Microkernel v' build/quiet.log)" = 1
+	grep -Fx 'Architecture      : RISC-V' build/quiet.log
+	awk '/^ulmk Microkernel v/ { banner = 1 } /hello from userspace/ { exit !banner }' build/quiet.log
 	! grep -F 'ulmk: kernel entry' build/quiet.log
 	grep -F 'hello from userspace' build/quiet.log
+	$(CONFIGURE) -DULMK_CONFIG_BOOT_BANNER=1
+	cmake --build build
+	$(BOOT) > build/quiet-compact.log
+	grep -Ex '$(VERSION) \| RISC-V rv32imac \| qemu_riscv_virt \| UP' build/quiet-compact.log
+	! grep -F 'Architecture' build/quiet-compact.log
+	$(CONFIGURE) -DULMK_CONFIG_BOOT_BANNER=0
+	cmake --build build
+	$(BOOT) > build/quiet-off.log
+	! grep -aF 'ulmk Microkernel v' build/ulmk
+	! grep -F 'ulmk: kernel entry' build/quiet-off.log
+	grep -F 'hello from userspace' build/quiet-off.log
 	! $(CONFIGURE) -DULMK_CONFIG_BOOT_BANNER=3 > build/invalid.log 2>&1
 	grep -F 'ULMK_CONFIG_BOOT_BANNER=3 out of range' build/invalid.log
 	@echo "boot_banner: PASS"

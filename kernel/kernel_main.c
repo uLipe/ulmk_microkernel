@@ -24,7 +24,7 @@
 #include <kernel/include/ulmk_xcall.h>
 #include <kernel/syscall/syscall_router.h>
 
-#if ULMK_CONFIG_DEBUG_PRINTK && ULMK_CONFIG_BOOT_BANNER && !defined(ULMK_BOARD_CONSOLE_BANNER)
+#if ULMK_CONFIG_BOOT_BANNER && !defined(ULMK_BOARD_CONSOLE_BANNER)
 #include <ulmk/boot_banner.h>
 #endif
 
@@ -292,7 +292,11 @@ void ulmk_kern_main(const ulmk_boot_info_t *info)
 	uint32_t           cpu;
 
 #ifdef ULMK_BOOT_BANNER
-	ulmk_printk("%s", ULMK_BOOT_BANNER);
+	const char *banner = ULMK_BOOT_BANNER;
+
+	while (*banner) {
+		ulmk_printk_char_out(*banner++);
+	}
 #endif
 	ulmk_printk("ulmk: kernel entry\n");
 

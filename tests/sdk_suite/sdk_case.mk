@@ -110,6 +110,9 @@ SDK_MAP_INPUTS := $(WS)/tools/gen_resources.py $(WS)/cmake/resources.cmake \
 	$(WS)/linker/kernel/user_ram_start.ld.in $(WS)/include/ulmk/microkernel.h \
 	$(WS)/$(BOARD)/memory.ld $(WS)/$(BOARD)/board_config.h \
 	$(wildcard $(WS)/boards/*/dts/*.dts*)
+SDK_INPUTS = $(SDK_MAP_INPUTS) $(WS)/CMakeLists.txt $(WS)/cmake/config.cmake \
+	$(WS)/cmake/boot_banner.cmake $(WS)/cmake/boot_banner.h.in \
+	$(WS)/kernel/kernel_main.c $(WS)/tools/sdk_build.sh
 
 TARGET := $(CASE_NAME).elf
 LOG    := /tmp/sdk_$(CASE_NAME)_$(ARCH)_$(BOARD_NAME).log
@@ -138,10 +141,10 @@ QEMU_RUNNER := python3 $(SUITE_DIR)/qemu_until_sentinels.py
 gen_config:
 	@true
 
-sdk: $(SDK_MAP_INPUTS)
+sdk: $(SDK_INPUTS)
 	@if [ -f "$(KERNEL_A)" ] && [ -f "$(BOARD_A)" ] && [ -f "$(LD)" ] && \
 		[ -f "$(SDK)/include/ulmk/resources.h" ] && \
-		$(foreach file,$(SDK_MAP_INPUTS),[ "$(KERNEL_A)" -nt "$(file)" ] &&) \
+		$(foreach file,$(SDK_INPUTS),[ "$(KERNEL_A)" -nt "$(file)" ] &&) \
 		[ "$(SDK_FORCE_REBUILD)" != "1" ]; then \
 		echo "--- SDK cache hit ($(TAG)) ---"; \
 	else \
@@ -189,6 +192,10 @@ run: all
 	    -kernel $(TARGET) \
 	    -nographic ; \
 	FAIL=0 ; \
+	if [ "$$(grep -c '^ulmk Microkernel v' $(LOG))" != 1 ]; then \
+	    echo "  [FAIL] expected one boot banner" ; \
+	    FAIL=1 ; \
+	fi ; \
 	for S in $(SENTINELS) ; do \
 	    if grep -q "$$S" $(LOG) ; then \
 	        echo "  [PASS] found: $$S" ; \

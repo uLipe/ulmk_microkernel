@@ -13,7 +13,7 @@ TEST_SRCS := \
 	$(ROOT)/boards/qemu_tc3xx/board_sim_exit.c \
 	ctx_early_tricore_test.c
 
-SENTINELS := "ctx_early_tricore: PASS"
+SENTINELS := "ulmk Microkernel v" "ctx_early_tricore: PASS"
 
 QEMU_TIMEOUT := 60
 

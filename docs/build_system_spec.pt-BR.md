@@ -175,13 +175,15 @@ imprimir uma única linha, ou `--boot-banner 0` para poupar espaço e tempo
 de transmissão pela serial. Use `2` para voltar ao banner completo. Os
 mesmos valores funcionam com `build --kernel` e com a opção do CMake
 `-DULMK_CONFIG_BOOT_BANNER=1`. Recompile antes de usar `build qemu`, que
-pode reutilizar a imagem anterior. `ULMK_CONFIG_DEBUG_PRINTK=0` também
-remove o banner, sem desativar as mensagens da aplicação.
+pode reutilizar a imagem anterior. Exemplos, testes e builds do SDK usam
+o banner completo por padrão, mesmo com `ULMK_CONFIG_DEBUG_PRINTK=0`.
+Essa opção desativa os diagnósticos do kernel sem afetar o banner.
 
 Normalmente a CPU primária imprime o banner na entrada do kernel. Em placas
 com `ULMK_BOARD_CONSOLE_BANNER`, quem imprime é o serviço de console ao
-iniciar em espaço de usuário. Nessas placas, se a aplicação não iniciar o
-serviço, o banner não aparece.
+iniciar em espaço de usuário, antes de atender a primeira mensagem da
+aplicação. Nessas placas, se a aplicação não iniciar o serviço, o banner
+não aparece.
 
 A [otimização](../cmake/optimize.cmake) padrão dos fontes do kernel e da
 arquitetura é `-Ofast -fno-inline`. A restrição de inlining preserva as

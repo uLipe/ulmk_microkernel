@@ -69,16 +69,25 @@ TIMEOUT_CMD  := timeout --kill-after=5 $(QEMU_TIMEOUT)
 
 .PHONY: all run clean gen_config
 
-# Whitebox images have no CMake project version or board identity.
+# Reuse the SDK's board identity and version without replacing the whitebox config.
+BANNER_BUILD := $(GEN_INC)/banner-$(notdir $(BOARD))
 gen_config:
+	@cmake -S $(ROOT) -B $(BANNER_BUILD) -GNinja -DULMK_SDK=ON \
+		-DCMAKE_TOOLCHAIN_FILE=$(abspath $(ROOT))/cmake/toolchain-$(ARCH)-gcc.cmake \
+		-DULMK_CHIP_DIR=$(abspath $(BOARD))
+	@cmake --build $(BANNER_BUILD) --target ulmk_banner
 	@if [ -f "$(BOARD)/dts/board.dts" ]; then \
 		python3 -B $(ROOT)/tools/gen_resources.py $(BOARD)/dts/board.dts $(GEN_INC); \
 	fi
 	@python3 $(ROOT)/tools/gen_config.py \
 		--out-dir $(GEN_INC) \
-		--set ULMK_CONFIG_BOOT_BANNER=0 \
 		$(INTEG_CONFIG) \
 		--board-config $(BOARD)/board_config.h
+	@cmake -E copy_if_different $(BANNER_BUILD)/generated/ulmk/boot_banner.h \
+		$(GEN_INC)/ulmk/boot_banner.h
+
+integ_kernel/kernel/kernel_main.o: $(GEN_INC)/ulmk/boot_banner.h
+$(GEN_INC)/ulmk/boot_banner.h: | gen_config
 
 all: gen_config $(TARGET)
 

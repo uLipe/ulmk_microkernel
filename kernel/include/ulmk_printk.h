@@ -10,10 +10,8 @@
  * ulmk_printk(fmt, ...) supports: %c %s %d %i %u %x %X %p %lu %lx %zu %%
  * No float, no heap allocation.
  *
- * When ULMK_CONFIG_DEBUG_PRINTK == 0 every call compiles to ((void)0).
- *
- * Output is routed through ulmk_printk_char_out(char c), a weak symbol
- * that boards override (e.g. boards/qemu_tc3xx/qemu_console.c).
+ * ULMK_CONFIG_DEBUG_PRINTK gates formatted diagnostics only. The board
+ * supplies ulmk_printk_char_out() even when only the boot banner uses it.
  */
 
 /*

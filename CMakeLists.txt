@@ -324,7 +324,7 @@ else()
         COMMENT "Memory usage")
 endif()
 
-if(ULMK_CONFIG_BOOT_BANNER AND ULMK_CONFIG_DEBUG_PRINTK)
+if(ULMK_CONFIG_BOOT_BANNER)
     if(NOT DEFINED ULMK_BOARD_NAME)
         get_filename_component(ULMK_BOARD_NAME "${ULMK_CHIP_DIR}" NAME)
     endif()

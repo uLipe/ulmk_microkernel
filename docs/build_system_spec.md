@@ -170,13 +170,14 @@ Pass `--boot-banner 1` to `python3 tools/dev.py build` for a single line,
 or `--boot-banner 0` to save space and serial transmission time. Use `2`
 to restore the full banner. The same values work with `build --kernel`
 and CMake's `-DULMK_CONFIG_BOOT_BANNER=1`. Rebuild before `build qemu`,
-which can reuse an existing image. `ULMK_CONFIG_DEBUG_PRINTK=0` removes
-the banner too, without disabling application output.
+which can reuse an existing image. Examples, tests and SDK builds default
+to the full banner even with `ULMK_CONFIG_DEBUG_PRINTK=0`. That option
+disables kernel diagnostics independently of the banner.
 
 The primary CPU normally prints the banner at kernel entry. Boards with
 `ULMK_BOARD_CONSOLE_BANNER` instead print it when their userspace console
-starts. An application that never starts that service won't see the banner
-on those boards.
+starts, before it handles the first application message. An application
+that never starts that service won't see the banner on those boards.
 
 [Optimization](../cmake/optimize.cmake) defaults to `-Ofast -fno-inline` for
 kernel and architecture sources. The inlining restriction protects TriCore
