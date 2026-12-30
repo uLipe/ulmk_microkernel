@@ -458,6 +458,12 @@ def _resolve_board_path(board_arg: str | None) -> tuple[Path, str, list[str]]:
         else:
             board_container = "/board"
             extra_mounts = ["--volume", f"{board_host}:/board:ro"]
+            # Keep ../common visible without exposing all sibling boards.
+            if _parse_board_cmake(board_host).get("UL_BOARD_USES_COMMON") == "1":
+                common = board_host.parent / "common"
+                if not common.is_dir():
+                    sys.exit(f"error: shared board sources not found: {common}")
+                extra_mounts += ["--volume", f"{common}:/common:ro"]
     else:
         board_host = WORKSPACE_ROOT / DEFAULT_BOARD
         board_container = f"/workspace/{DEFAULT_BOARD}"
@@ -1068,7 +1074,6 @@ def _run_silicon(args: argparse.Namespace) -> None:
 def _run_tests(args: argparse.Namespace) -> None:
     kind      = args.kind
     if kind == "silicon":
-        _killall()
         _run_silicon(args)
         return
     if getattr(args, "enable_smp", False):
@@ -1077,8 +1082,6 @@ def _run_tests(args: argparse.Namespace) -> None:
     test_name = args.test
     include_smp = bool(getattr(args, "include_smp", False))
     include_smp4 = bool(getattr(args, "include_smp4", False))
-
-    _killall()
 
     board_host, _, _ = _resolve_board_path(getattr(args, "board", None))
     arch = _board_arch(_parse_board_cmake(board_host))
