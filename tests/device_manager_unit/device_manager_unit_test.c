@@ -383,6 +383,7 @@ static void test_dispatch(void)
 	ulmk_msg_t msg;
 	uint32_t args[6] = { 1, 2, 3, 4, 5, 6 };
 	uint32_t op;
+	int before;
 
 	adapter = &empty;
 	for (op = 1; op <= 7; op++) {
@@ -414,7 +415,13 @@ static void test_dispatch(void)
 	}
 	CHECK(ulmk_dev_info(&dev, args, 6) == ULMK_OK && seen_len == 5 &&
 	      args[0] == 42 && args[4] == 99 && args[5] == 6, "info five-word limit");
-	CHECK(ulmk_ioctl(&dev, 0x3f, NULL, 0) == ULMK_ENOTSUP, "below ioctl range");
+	before = calls;
+	CHECK(ulmk_ioctl(&dev, 0x3f, NULL, 0) == ULMK_EINVAL &&
+	      ulmk_ioctl(&dev, 0x80000040u, NULL, 0) == ULMK_EINVAL &&
+	      calls == before, "reserved ioctl labels rejected before IPC");
+	msg = (ulmk_msg_t){ .label = 0x3f };
+	CHECK(ulmk_ep_call(DEV_EP, &msg) == ULMK_OK &&
+	      (int32_t)msg.words[0] == ULMK_ENOTSUP, "server rejects unknown opcode");
 	CHECK(ulmk_ioctl(&dev, 0x40, args, 6) == ULMK_EINVAL, "ioctl client limit");
 	CHECK(ulmk_ioctl(&dev, 0x40, args, 5) == 7 && seen_len == 6 && seen_op == 0x40 &&
 	      !request.words[5] && args[1] == 100 && args[5] == 6, "ioctl callback words");
@@ -425,6 +432,28 @@ static void test_dispatch(void)
 	CHECK(ulmk_ioctl(&dev, 0x41, args, 2) == ULMK_ETIMEOUT &&
 	      (int32_t)args[0] == ULMK_ESRCH, "IPC error skips copy back");
 	ipc_error = ULMK_OK;
+}
+
+static void test_pure_protocol(void)
+{
+	ulmk_dev_t dev = {
+		.ep = DEV_EP, .server = DEV_TID, .flags = ULMK_DEV_F_PURE,
+	};
+	uint8_t buf[32];
+	uint32_t info;
+	int before = calls;
+	int granted = grants;
+
+	CHECK(ulmk_read(&dev, buf, sizeof(buf)) == ULMK_ENOTSUP &&
+	      ulmk_write(&dev, buf, sizeof(buf)) == ULMK_ENOTSUP &&
+	      ulmk_dev_submit(&dev, buf, sizeof(buf)) == ULMK_ENOTSUP &&
+	      ulmk_dev_wait(&dev, buf, sizeof(buf)) == ULMK_ENOTSUP &&
+	      grants == granted, "custom transfers never grant to a PURE endpoint");
+	CHECK(ulmk_dev_info(&dev, &info, 1u) == ULMK_ENOTSUP &&
+	      ulmk_ioctl(&dev, ULMK_DEV_REQ_IOCTL, NULL, 0u) == ULMK_ENOTSUP &&
+	      calls == before, "no custom requests on a PURE endpoint");
+	CHECK(ulmk_close(&dev) == ULMK_OK && dev.ep == ULMK_EP_INVALID &&
+	      calls == before, "close PURE handle without a custom CLOSE");
 }
 
 static void test_path_ok(void)
@@ -645,6 +674,7 @@ int main(void)
 	test_grant_wrap();
 	test_reply_decoder();
 	test_dispatch();
+	test_pure_protocol();
 	printf("ran=%d failed=%d\n", tests_run, tests_failed);
 	if (tests_failed) {
 		return 1;

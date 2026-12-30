@@ -7,8 +7,7 @@
 #include <ulmk_device.h>
 
 /*
- * Display-class contract (policy — ulmk_device_classes in ulmk_apps).
- * Mechanism: ulmk_device.h / ulmk_device_manager in the kernel tree.
+ * Legacy custom display fixture. PURE SCREEN has a different IPC contract.
  *
  * Path: /dev/dispN   Class: ULMK_DEV_CLASS_DISPLAY
  *

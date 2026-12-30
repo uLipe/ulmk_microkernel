@@ -115,11 +115,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check out BSP, application and AMP repositories
+      - name: Check out BSP, application, AMP and userspace driver repositories
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          for repo in ulmk_boards ulmk_apps ulmk_assymetric; do
+          for repo in ulmk_boards ulmk_apps ulmk_assymetric ulmk_userspace_drivers; do
             url="https://github.com/uLipe/$repo.git"
             ref="$BRANCH"
             # Only a missing matching branch may fall back. A missing repo,
@@ -156,8 +156,17 @@ jobs:
             -v "$PWD/../ulmk_apps:/ulmk_apps:ro" \
             -v "$PWD/../ulmk_boards:/ulmk_boards:ro" \
             -v "$PWD/../ulmk_assymetric:/amp:ro" \
+            -v "$PWD/../ulmk_userspace_drivers:/ulmk_userspace_drivers:ro" \
             "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
-              python3 tools/check_boundaries.py --boards /ulmk_boards --apps /ulmk_apps --amp /amp
+              python3 tools/check_boundaries.py --boards /ulmk_boards --apps /ulmk_apps \
+                --amp /amp --drivers /ulmk_userspace_drivers
+              make -C /ulmk_userspace_drivers/tests/generator gen_config run
+              make -C /ulmk_userspace_drivers/tests/manager ULMK=/workspace gen_config run
+              make -C /ulmk_userspace_drivers/tests/profiles \
+                ULMK=/workspace BOARDS=/ulmk_boards gen_config run
+              for suite in /ulmk_userspace_drivers/tests/conformance/*/Makefile; do
+                make -C "${suite%/Makefile}" ULMK=/workspace gen_config run
+              done
               make -C tests/resources_unit gen_config run
               make -C /ulmk_apps/tests ULMK=/workspace LINUM=/ulmk_boards/witte_linum gen_config run
               make -C /ulmk_boards/tc275_lite/tests/driver_unit gen_config run
@@ -179,27 +188,71 @@ jobs:
               done
             '
 
-      - name: Generate DTS resources and link both BSPs without Device Manager
+      - name: Run custom device tests against the standalone SDK
+        run: |
+          docker run --rm --network none -v "$PWD:/workspace:ro" -w /workspace \
+            -v "$PWD/../ulmk_userspace_drivers:/ulmk_userspace_drivers:ro" \
+            "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
+              make -C tests/device_manager_unit TARGET=/tmp/dm_unit gen_config run
+              sdk_case() {
+                make -C tests/sdk_suite/device_manager ARCH="$1" ARM_BOARD="$2" \
+                  SDK_CACHE="/tmp/sdk-$2" TARGET=/tmp/device_manager.elf gen_config run
+              }
+              sdk_case tricore qemu_tc3xx
+              sdk_case riscv qemu_riscv_virt
+              sdk_case arm qemu_mps2_an500
+              sdk_case arm qemu_mps2_an505
+            '
+
+      - name: Generate DTS resources and link both BSPs without the sibling
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
+            -v "$PWD/../ulmk_boards:/ulmk_boards:ro" \
+            "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
+              native() {
+                cmake -S . -B "/tmp/$1" \
+                  -DCMAKE_TOOLCHAIN_FILE="/workspace/cmake/toolchain-$2-gcc.cmake" \
+                  -DULMK_CHIP_DIR="/ulmk_boards/$1" \
+                  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+                test -s "/tmp/$1/generated/ulmk/resources.h"
+                cmake --build "/tmp/$1" --parallel 4
+              }
+              native tc275_lite tricore
+              native witte_linum arm
+              python3 tools/check_boundaries.py \
+                --native-build /tmp/tc275_lite --native-build /tmp/witte_linum
+            '
+
+      - name: Link board examples with the selected userspace drivers
         run: |
           docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
             -v "$PWD/../ulmk_apps:/ulmk_apps:ro" \
             -v "$PWD/../ulmk_boards:/ulmk_boards:ro" \
+            -v "$PWD/../ulmk_userspace_drivers:/ulmk_userspace_drivers:ro" \
             "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
               build() {
-                cmake -S . -B "/tmp/$1" \
+                cmake -S . -B "/tmp/$3" \
                   -DCMAKE_TOOLCHAIN_FILE="/workspace/cmake/toolchain-$2-gcc.cmake" \
                   -DULMK_CHIP_DIR="/ulmk_boards/$1" \
                   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-                  -DULMK_COMP_ulmk_device_manager_ENABLED=OFF \
-                  -DULMK_COMP_ulmk_device_classes_ENABLED=OFF \
+                  -DULMK_COMP_ulmk_userspace_drivers_ENABLED=ON \
                   "-DULMK_COMP_${3}_ENABLED=ON"
-                test -s "/tmp/$1/generated/ulmk/resources.h"
-                cmake --build "/tmp/$1" --parallel 4
+                test -s "/tmp/$3/generated/ulmk/resources.h"
+                cmake --build "/tmp/$3" --parallel 4
               }
               build tc275_lite tricore board_pwm_led
               build witte_linum arm display_hello
+              build tc275_lite tricore silicon_device_manager
               python3 tools/check_boundaries.py \
-                --native-build /tmp/tc275_lite --native-build /tmp/witte_linum
+                --drivers-build /tmp/board_pwm_led --drivers-build /tmp/display_hello
+              sdk() {
+                bash tools/sdk_build.sh --arch "$2" --board-name "$1" \
+                  --chip-dir "/ulmk_boards/$1" --toolchain "/workspace/cmake/toolchain-$2-gcc.cmake" \
+                  --build-dir "/tmp/sdk-$1" --out-dir "/tmp/dist-$1" \
+                  --component ulmk_userspace_drivers --devices "$3"
+              }
+              sdk tc275_lite tricore pwm0
+              sdk witte_linum arm screen0
             '
 
   # ── Unit tests (host-compiled with Unity, no QEMU needed) ─────────────────

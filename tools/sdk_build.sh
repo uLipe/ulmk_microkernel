@@ -10,7 +10,7 @@
 # Produces a self-contained tree under <out-dir>:
 #   lib/ulmk_kernel_<arch>_<board>_gcc.a   kernel + arch (CPR0 / supervisor)
 #   lib/ulmk_board_<arch>_<board>_gcc.a    board + startup + vectors + user_entry
-#   lib/ulmk_comp_<name>_<tag>.a           enabled in-tree component archives
+#   lib/ulmk_comp_<name>_<tag>.a           enabled component archives
 #   linker/linker_<arch>_<board>_gcc.ld    processed linker script
 #   include/ulmk/*.h                       public microkernel API
 #   include/ulmk_syscall_abi.h             arch-provided ABI (redirected to by
@@ -28,7 +28,8 @@ usage() {
 	echo "usage: $0 --toolchain FILE --chip-dir DIR --arch ARCH \\" >&2
 	echo "          --board-name NAME --build-dir DIR --out-dir DIR \\" >&2
 	echo "          [--clean] [--optimize-size] [--enable-smp] [--enable-irq-attach] \\" >&2
-	echo "          [--enable-mmu] [--boot-banner 0|1|2]" >&2
+	echo "          [--enable-mmu] [--boot-banner 0|1|2] \\" >&2
+	echo "          [--component ulmk_userspace_drivers [--devices NAME[;NAME...]]]" >&2
 	exit 2
 }
 
@@ -43,6 +44,8 @@ OPTIMIZE_SIZE=0
 ENABLE_SMP=0
 ENABLE_IRQ_ATTACH=0
 ENABLE_MMU=0
+DRIVERS=OFF
+DEVICES=""
 BOOT_BANNER=2
 
 while [ $# -gt 0 ]; do
@@ -59,12 +62,18 @@ while [ $# -gt 0 ]; do
 	--enable-smp) ENABLE_SMP=1;   shift;;
 	--enable-irq-attach) ENABLE_IRQ_ATTACH=1; shift;;
 	--enable-mmu) ENABLE_MMU=1;   shift;;
+	--component)
+		[ "${2:-}" = ulmk_userspace_drivers ] || usage
+		DRIVERS=ON
+		shift 2;;
+	--devices)    DEVICES="$2";   shift 2;;
 	*) echo "error: unknown argument '$1'" >&2; usage;;
 	esac
 done
 
 [ -n "$TOOLCHAIN" ] && [ -n "$CHIP_DIR" ] && [ -n "$ARCH" ] && \
 	[ -n "$BOARD_NAME" ] && [ -n "$BUILD_DIR" ] && [ -n "$OUT_DIR" ] || usage
+[ -z "$DEVICES" ] || [ "$DRIVERS" = ON ] || usage
 
 # The kernel repo root is this script's parent directory.
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -107,9 +116,6 @@ if [ "$ENABLE_IRQ_ATTACH" -eq 1 ]; then
 	IRQ_ATTACH_FLAG="-DULMK_CONFIG_IRQ_ATTACH=1"
 fi
 MMU_FLAG="-DULMK_CONFIG_MMU=${ENABLE_MMU}"
-# Library components (ENABLED OFF by default) that consumers expect in the
-# SDK tree.  Pass extra -DULMK_COMP_<name>_ENABLED=ON here to package more.
-COMP_ENABLE_FLAGS="-DULMK_COMP_ulmk_device_manager_ENABLED=ON"
 
 cmake -S "$WORKSPACE" -B "$BUILD_DIR" \
 	-DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
@@ -117,11 +123,13 @@ cmake -S "$WORKSPACE" -B "$BUILD_DIR" \
 	-DULMK_BOARD_NAME="$BOARD_NAME" \
 	-DULMK_CONFIG_BOOT_BANNER="$BOOT_BANNER" \
 	-DULMK_SDK=ON \
+	-DULMK_EXTERNAL_COMPONENTS=ulmk_userspace_drivers \
+	-DULMK_COMP_ulmk_userspace_drivers_ENABLED:BOOL="$DRIVERS" \
+	-DULMK_DEVICES="$DEVICES" \
 	${OPT_SIZE_FLAG} \
 	${SMP_FLAG} \
 	${IRQ_ATTACH_FLAG} \
 	${MMU_FLAG} \
-	${COMP_ENABLE_FLAGS} \
 	-GNinja \
 	--no-warn-unused-cli
 
@@ -147,6 +155,8 @@ while IFS= read -r -d '' a; do
 	esac
 	name="${base#libulmk_comp_}"
 	name="${name%.a}"
+	# An incremental configure does not remove archives of disabled components.
+	grep -Fq "$base" "$BUILD_DIR/generated/ulmk.ld" || continue
 	shipped="libulmk_comp_${name}_${TAG}.a"
 	cp "$a" "$OUT_DIR/lib/$shipped"
 	COMP_SED_ARGS+=(-e "s/libulmk_comp_${name}\\.a/${shipped}/g")
@@ -195,6 +205,9 @@ done
 COMP_HDRS=0
 for name in $COMP_NAMES; do
 	incdir="$WORKSPACE/components/$name/include"
+	if [ "$name" = ulmk_userspace_drivers ]; then
+		incdir="$WORKSPACE/../$name/include"
+	fi
 	[ -d "$incdir" ] || continue
 	mkdir -p "$OUT_DIR/include/component/$name"
 	for h in "$incdir"/*; do
@@ -212,6 +225,10 @@ grep -q "$KERNEL_A" "$OUT_DIR/linker/$LD"
 ! grep -q "libulmk_kernel\.a" "$OUT_DIR/linker/$LD"
 test -f "$OUT_DIR/include/ulmk/microkernel.h"
 test -f "$OUT_DIR/include/ulmk_syscall_abi.h"
+if [ "$DRIVERS" = ON ]; then
+	test -f "$OUT_DIR/lib/libulmk_comp_ulmk_userspace_drivers_${TAG}.a"
+	test -f "$OUT_DIR/include/component/ulmk_userspace_drivers/ulmk_device.h"
+fi
 
 for name in $COMP_NAMES; do
 	test -f "$OUT_DIR/lib/libulmk_comp_${name}_${TAG}.a"

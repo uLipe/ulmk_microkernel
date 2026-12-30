@@ -49,8 +49,9 @@ compilers, simulator and debugging tools.
 ## Companion projects
 
 The first program is included here. Add a sibling checkout only when you need it:
-`ulmk_apps` for applications and services, `ulmk_boards` for physical boards and
-their drivers, or `ulmk_assymetric` to talk to independently booted firmware.
-Each has its own guide, starting at `README.md`.
+`ulmk_apps` for applications and services, `ulmk_boards` for physical boards
+and hardware backends, `ulmk_userspace_drivers` for the [device manager and
+typed clients](docs/device_manager_spec.md), or `ulmk_assymetric` to talk
+to independently booted firmware.
 
 License: MIT. See the SPDX identifiers in the sources.

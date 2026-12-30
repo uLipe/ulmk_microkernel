@@ -322,16 +322,17 @@ selected root, board, console initialization and serial port first.
 
 ## 13. Device Manager (pathname I/O)
 
-Use `REQUIRES ulmk_device_manager ulmk_device_classes` for a product app
-using the sibling class library. Root starts the manager, hardware services
-and adapters, then registers names. A client opens the name, uses the class
-helpers and closes its own handle. For example, a display client obtains
-geometry before choosing a framebuffer; an input client checks the number
-of bytes read before using an event.
+Add `REQUIRES ulmk_userspace_drivers` to the application manifest and select
+the logical devices in its [image profile](device_manager_spec.md).
+Call `ulmk_device_manager_init(info)` once in root and check its result
+before starting clients. Include `<ulmk_device.h>` and the matching class
+header, for example `<ulmk/can.h>`.
 
-See the [display and input example](../tests/sdk_suite/device_manager/root_thread.c)
-and [device manager specification](device_manager_spec.md) for the wire
-format, callback table, buffer lifetime and error handling.
+Each consumer opens its own `ulmk_dev_t` with `ulmk_device_open(path, &dev)`
+and checks the result. For PURE, lookup uses the static registry without
+IPC. Only the typed operations contact the real server endpoint. Check
+`ulmk_device_close(&dev)` when finished. The [SDK example](../tests/sdk_suite/device_manager/root_thread.c)
+exercises the separate, optional generic protocol for custom servers.
 
 ## 14. Worked Example
 
@@ -453,10 +454,10 @@ save a copy before packaging another board for the same architecture.
 |---|---|
 | `include/ulmk/`, `include/ulmk_syscall_abi.h` | Public API, target ABI and generated resources where available |
 | `include/board/` | Public BSP and driver headers |
-| `include/component/<name>/` | Enabled in-tree component headers |
+| `include/component/<name>/` | Headers of packaged components |
 | `lib/libulmk_kernel_<tag>.a` | Kernel and architecture library |
 | `lib/libulmk_board_<tag>.a` | Startup, vectors, board services, userspace entry and heap allocator |
-| `lib/libulmk_comp_<name>_<tag>.a` | Packaged component, including `ulmk_device_manager` |
+| `lib/libulmk_comp_<name>_<tag>.a` | Component selected for this SDK |
 | `linker/linker_<tag>.ld` | Processed script matching the shipped archive names |
 
 The base tag is `<arch>_<board>_gcc`. [Packaging](../tools/sdk_build.sh)

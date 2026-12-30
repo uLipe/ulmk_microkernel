@@ -6,7 +6,7 @@
 #include <ulmk_device.h>
 
 /*
- * Pointer/input-class contract (policy — ulmk_device_classes in ulmk_apps).
+ * Legacy pointer fixture. This is not the PURE INPUT type/code/value ABI.
  *
  * Pathname: /dev/inputN
  * Class:    ULMK_DEV_CLASS_INPUT

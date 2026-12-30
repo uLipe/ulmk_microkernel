@@ -22,7 +22,8 @@ dos compiladores e do QEMU. A primeira construção da imagem pode demorar.
 | O que colocar lado a lado | Aulas que usam o repositório |
 |---|---|
 | `ulmk/` | Kernel, exemplos internos e suíte do SDK |
-| `ulmk_apps/` | 03, 05, 06 (headers para a placa), 09 e 11 |
+| `ulmk_apps/` | 03, 05, 09 e 11 |
+| `ulmk_userspace_drivers/` | 06 e 07: perfis de dispositivos da TC275 Lite |
 | `ulmk_boards/` | 06: BSP e aplicação da TC275 Lite |
 | `ulmk_assymetric/` | 10: dois firmwares no QEMU |
 

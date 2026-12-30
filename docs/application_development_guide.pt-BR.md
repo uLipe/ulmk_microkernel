@@ -327,17 +327,17 @@ e a porta serial.
 
 ## 13. Gerenciador de dispositivos e E/S por nome
 
-Use `REQUIRES ulmk_device_manager ulmk_device_classes` para uma aplicação
-que usa a biblioteca de classes do repositório irmão. A raiz inicia o
-gerenciador, os serviços de hardware e os adaptadores e então registra os
-nomes. Cada cliente abre o nome, usa as funções de classe e fecha seu
-handle. Por exemplo, um cliente de display consulta a geometria antes de
-escolher um framebuffer; um cliente de entrada verifica a quantidade de
-bytes lidos antes de usar o evento.
+Adicione `REQUIRES ulmk_userspace_drivers` ao manifesto da aplicação e
+selecione os dispositivos lógicos no [perfil da imagem](device_manager_spec.pt-BR.md).
+Chame `ulmk_device_manager_init(info)` uma vez na raiz e confira o resultado
+antes de iniciar os clientes. Inclua `<ulmk_device.h>` e o cabeçalho da
+classe, por exemplo `<ulmk/can.h>`.
 
-Veja o [exemplo de display e entrada](../tests/sdk_suite/device_manager/root_thread.c)
-e a [especificação do gerenciador](device_manager_spec.pt-BR.md) para o formato
-das mensagens, a tabela de callbacks, a duração dos buffers e o tratamento de erros.
+Cada consumidor abre seu próprio `ulmk_dev_t` com `ulmk_device_open(path, &dev)`
+e verifica o resultado. Para PURE, a consulta ao registro estático não faz
+IPC. Só as operações tipadas contatam o endpoint real do servidor. Ao terminar,
+verifique `ulmk_device_close(&dev)`. O [exemplo do SDK](../tests/sdk_suite/device_manager/root_thread.c)
+exercita o protocolo genérico opcional para servidores personalizados.
 
 ## 14. Exemplo completo
 
@@ -459,10 +459,10 @@ cópia antes de empacotar outra placa da mesma arquitetura.
 |---|---|
 | `include/ulmk/`, `include/ulmk_syscall_abi.h` | API pública, ABI do alvo e recursos gerados quando disponíveis |
 | `include/board/` | Cabeçalhos públicos de BSP e drivers |
-| `include/component/<name>/` | Cabeçalhos dos componentes internos habilitados |
+| `include/component/<name>/` | Cabeçalhos dos componentes empacotados |
 | `lib/libulmk_kernel_<tag>.a` | Biblioteca do kernel e da arquitetura |
 | `lib/libulmk_board_<tag>.a` | Partida, vetores, serviços da placa, entrada de usuário e alocador do heap |
-| `lib/libulmk_comp_<name>_<tag>.a` | Componente empacotado, inclusive `ulmk_device_manager` |
+| `lib/libulmk_comp_<name>_<tag>.a` | Componente selecionado para este SDK |
 | `linker/linker_<tag>.ld` | Script processado com os nomes das bibliotecas distribuídas |
 
 A tag básica é `<arch>_<board>_gcc`. O [empacotamento](../tools/sdk_build.sh)

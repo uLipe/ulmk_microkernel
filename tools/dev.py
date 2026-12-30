@@ -151,7 +151,8 @@ def _apps_mount() -> list[str]:
 
 def _external_component_roots() -> list[Path]:
     """Only mount explicitly named sibling packages with a component manifest."""
-    names = os.environ.get("ULMK_EXTERNAL_COMPONENTS", "ulmk_assymetric")
+    names = os.environ.get("ULMK_EXTERNAL_COMPONENTS",
+                           "ulmk_assymetric;ulmk_userspace_drivers")
     roots = []
     for name in dict.fromkeys(names.split(";")):
         if not name:
@@ -312,7 +313,7 @@ def _resolve_enabled_components(
             enabled.add(name)
 
     # Pull in REQUIRES transitively so --no-components --component foo
-    # still builds foo's dependencies (e.g. silicon_* → ulmk_device_manager).
+    # still builds foo's dependencies (e.g. board_pwm_led → ulmk_userspace_drivers).
     pending = list(enabled)
     while pending:
         name = pending.pop()
@@ -330,7 +331,8 @@ def _component_cmake_flags(
     enabled: set[str], board_host: Path | None = None
 ) -> list[str]:
     repos = ";".join(root.name for root in _external_component_roots())
-    flags = [f"-DULMK_EXTERNAL_COMPONENTS={repos}"]
+    # A sibling removed since the last configure must not leave a cached ON.
+    flags = ["-UULMK_COMP_*_ENABLED", f"-DULMK_EXTERNAL_COMPONENTS={repos}"]
     for name in _component_names(board_host):
         val = "ON" if name in enabled else "OFF"
         flags.append(f"-DULMK_COMP_{name}_ENABLED={val}")
@@ -570,7 +572,8 @@ def _qemu_only_shell(board: dict, build_subdir: str) -> str:
 
 def _sdk_build_shell(board_container: str, board: dict, board_name: str,
                      clean: bool, optimize_size: bool = False,
-                     enable_mmu: bool = False, boot_banner: int = 2) -> str:
+                     enable_mmu: bool = False, boot_banner: int = 2,
+                     drivers: bool = False, devices: str = "") -> str:
     """Compile kernel + arch + board into a distributable SDK directory.
 
     Delegates the actual work to tools/sdk_build.sh so the exact build and
@@ -587,6 +590,9 @@ def _sdk_build_shell(board_container: str, board: dict, board_name: str,
     clean_flag = " --clean" if clean else ""
     size_flag = " --optimize-size" if optimize_size else ""
     size_flag += " --enable-mmu" if enable_mmu else ""
+    driver_flags = " --component ulmk_userspace_drivers" if drivers else ""
+    if devices:
+        driver_flags += f" --devices {shlex.quote(devices)}"
     return (
         "set -e\n"
         f"bash /workspace/tools/sdk_build.sh"
@@ -597,7 +603,7 @@ def _sdk_build_shell(board_container: str, board: dict, board_name: str,
         f" --boot-banner {boot_banner}"
         f" --build-dir {build}"
         f" --out-dir {sdk}"
-        f"{clean_flag}{size_flag}"
+        f"{clean_flag}{size_flag}{driver_flags}"
     )
 
 
@@ -606,6 +612,10 @@ def _run_sdk_build(args: argparse.Namespace) -> None:
         sys.exit("error: 'build qemu' cannot be combined with --kernel")
     if not args.board:
         sys.exit("error: --kernel requires --board <board_dir>")
+    if set(args.components or []) - {"ulmk_userspace_drivers"}:
+        sys.exit("error: --kernel supports only --component ulmk_userspace_drivers")
+    if args.devices and not args.components:
+        sys.exit("error: --devices requires --component ulmk_userspace_drivers")
 
     board_host, board_container, extra_mounts = _resolve_board_path(args.board)
     board = _parse_board_cmake(board_host)
@@ -617,11 +627,14 @@ def _run_sdk_build(args: argparse.Namespace) -> None:
     shell_cmd = _sdk_build_shell(
         board_container, board, board_name, args.clean,
         getattr(args, "optimize_size", False),
-        getattr(args, "enable_mmu", False), args.boot_banner)
+        getattr(args, "enable_mmu", False), args.boot_banner,
+        bool(args.components), args.devices)
 
     cmd = _base_docker_cmd(interactive=False) + [
         "--volume", f"{BUILD_DIR}:/build",
     ] + extra_mounts
+    if args.components:
+        cmd += _component_mounts()
     cmd += [IMAGE_NAME, "/bin/bash", "-c", shell_cmd]
     subprocess.run(cmd, check=True)
 
@@ -710,6 +723,9 @@ def _run_build(args: argparse.Namespace) -> None:
         board_host,
     )
     component_flags = _component_cmake_flags(enabled, board_host)
+    if args.devices and "ulmk_userspace_drivers" not in enabled:
+        sys.exit("error: --devices requires ulmk_userspace_drivers")
+    component_flags.append(f"-DULMK_DEVICES={args.devices}")
     component_flags.append(f"-DULMK_CONFIG_BOOT_BANNER={args.boot_banner}")
     wcet = "silicon_wcet" in enabled or args.syscall_wcet
     component_flags.append(f"-DULMK_CONFIG_SYSCALL_WCET={int(wcet)}")
@@ -777,6 +793,7 @@ def _discover_tests(kind: str, arch: str | None = None,
                     *, include_smp: bool = False,
                     include_smp4: bool = False) -> list[str]:
     result = []
+    drivers = any(p.name == "ulmk_userspace_drivers" for p in _external_component_roots())
     if kind == "e2e":
         # Prefer sdk_suite/<case>/; keep legacy *_e2e dirs as fallback.
         if SDK_SUITE_DIR.is_dir():
@@ -784,6 +801,8 @@ def _discover_tests(kind: str, arch: str | None = None,
                 if not d.is_dir() or d.name.startswith("_"):
                     continue
                 if d.name == "arch_whitebox":
+                    continue
+                if d.name == "device_manager" and not drivers:
                     continue
                 # smp4_*: 4-hart scale cases — only with --include-smp4.
                 if d.name.startswith("smp4_"):
@@ -810,6 +829,8 @@ def _discover_tests(kind: str, arch: str | None = None,
         if not d.is_dir() or not (d / "Makefile").exists():
             continue
         if d.name.endswith("_e2e") or d.name == "sdk_suite":
+            continue
+        if d.name == "device_manager_unit" and not drivers:
             continue
         if d.name == "boot_banner" and arch != "riscv":
             continue
@@ -1184,7 +1205,7 @@ def _run_tests(args: argparse.Namespace) -> None:
         if json_dir:
             cmd += ["--volume", f"{Path(json_dir).resolve()}:/test-results"]
             cmd += docker_env
-        cmd += _apps_mount()
+        cmd += _component_mounts()
         cmd += [IMAGE_NAME, "/bin/bash", "-c", shell_cmd]
         os.execvp("docker", cmd)
     else:
@@ -1204,7 +1225,7 @@ def _run_tests(args: argparse.Namespace) -> None:
         if json_dir:
             cmd += ["--volume", f"{Path(json_dir).resolve()}:/test-results"]
             cmd += docker_env
-        cmd += _apps_mount()
+        cmd += _component_mounts()
         cmd += [IMAGE_NAME, "/bin/bash", "-c", shell_cmd]
         os.execvp("docker", cmd)
 
@@ -1331,6 +1352,12 @@ examples:
     )
 
     build_p.add_argument(
+        "--devices",
+        metavar="NAME[;NAME...]",
+        default="",
+        help="Additional DTS services for ulmk_userspace_drivers (also in SDK mode)",
+    )
+    build_p.add_argument(
         "--component",
         metavar="NAME",
         dest="components",
@@ -1351,7 +1378,7 @@ examples:
         description=(
             "Components live under components/, <board>/components/,\n"
             "../ulmk_apps/ and optional ULMK_EXTERNAL_COMPONENTS siblings\n"
-            "(semicolon-separated; default: ulmk_assymetric; empty: none).\n"
+            "(default: ulmk_assymetric;ulmk_userspace_drivers; empty: none).\n"
             "All are OFF by default; enable them explicitly.\n"
             "Pass --board so board-local components are discoverable.\n\n"
             "  components list --board PATH\n"

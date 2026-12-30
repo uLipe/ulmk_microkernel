@@ -1,51 +1,67 @@
-# Gerenciador de dispositivos: E/S por nome e protocolo dos adaptadores
+# Gerenciador de dispositivos: descoberta, clientes PURE e servidores personalizados
 
 [![Read this documentation in English](assets/icons/en.svg)](device_manager_spec.md)
 
 [Referência](pt-BR/reference/index.md) · [Manual de aplicações](application_development_guide.pt-BR.md) · [API C pública](api_spec.pt-BR.md)
 
-Use `<ulmk_device.h>` quando a aplicação precisar conhecer o dispositivo
-pelo nome, sem depender do controlador ou do driver. Abrir `/dev/input0`
-resolve o nome e contata o dispositivo. Cada leitura posterior custa uma
-chamada síncrona ao adaptador, além do IPC que o próprio adaptador fizer.
-Não há sistema de arquivos, posição de leitura ou descritor de arquivo do kernel.
+Use `<ulmk_device.h>` para abrir um dispositivo pelo nome. Um caminho como
+`/dev/can0` identifica um dispositivo lógico da imagem, não um arquivo nem
+um descritor do kernel. Para um dispositivo PURE, a abertura é uma consulta
+local. O cliente tipado envia as operações diretamente ao servidor do controlador.
 
 ## 1. Responsabilidades
 
 | Participante | Responsabilidade |
 |---|---|
-| [`ulmk_device_manager`](../components/ulmk_device_manager/) | Registro de nomes, cliente genérico e laço servidor em espaço de usuário. Não define operações de produto. |
-| `ulmk_apps/ulmk_device_classes` | IDs de classe, números de requisição, formatos de dados e funções C tipadas. |
-| Adaptador da placa | Uma thread e um endpoint por instância. Traduz operações de classe em chamadas ao serviço de hardware. |
-| Aplicação | Abre o nome, verifica o resultado, usa a classe acordada e fecha o handle. Dispensa o cabeçalho do controlador e a capability de MMIO. |
+| `../ulmk_userspace_drivers/` | Um único componente externo. `manager/` cuida da descoberta e `include/ulmk_device.h` declara a API. O gerenciador é obrigatório no componente, não no kernel. |
+| BSP | Descreve dispositivos no DTS e fornece os vínculos e backends de hardware. Um servidor por controlador realiza o acesso ao hardware. |
+| Aplicação | Seleciona o perfil da imagem, inicia o gerenciador pela raiz e abre uma referência por consumidor. |
 
 ## 2. Modelo de execução
 
-1. Na thread raiz, inicie o gerenciador, os serviços de hardware e os
-   adaptadores em ordem de dependência. Publique cada adaptador já pronto.
-2. `ulmk_open` consulta o registro para obter endpoint, TID do servidor,
-   classe e instância. Em seguida envia `OPEN` ao endpoint. As duas
-   etapas precisam ter sucesso.
-3. O [cliente](../components/ulmk_device_manager/src/client.c) chama esse
-   endpoint diretamente nas operações seguintes, inclusive `CLOSE`.
-   Até `submit` e `wait` são IPC síncrono; cada classe define quando o
-   trabalho termina. Um callback bloqueado atrasa o próximo pedido ao dispositivo.
-4. Remover o nome impede novas consultas. Isso **não** fecha os handles
-   dos outros clientes nem para o servidor. Coordene a conclusão das operações
-   e o fechamento antes de destruir o endpoint ou encerrar o adaptador.
+```c
+int ulmk_device_manager_init(const ulmk_boot_info_t *info);
+int ulmk_device_open(const char *path, ulmk_dev_t *dev);
+int ulmk_device_close(ulmk_dev_t *dev);
+```
 
-## 3. API genérica (`ulmk_device.h`)
+1. Chame `ulmk_device_manager_init(info)` uma vez na thread raiz. Confira
+   `ULMK_OK` antes de iniciar os consumidores. A raiz inicia os serviços
+   selecionados em ordem de dependência. Não reinicie esses controladores à mão.
+2. O registro é estático após a inicialização. Cada consumidor declara seu
+   `ulmk_dev_t dev` e verifica o retorno de `ulmk_device_open(path, &dev)`
+   antes do uso. Abrir um dispositivo PURE não faz IPC, não inicia hardware
+   nem concede permissões adicionais.
+3. Use o cabeçalho da classe correspondente. O cliente tipado fala com o
+   endpoint real em `dev`, sem passar o pedido pelo gerenciador ou por um
+   adaptador. Confira o resultado da operação separadamente do da abertura.
+4. Ao terminar, verifique `ulmk_device_close(&dev)`. Nunca envie `OPEN` ou
+   `CLOSE` genéricos a endpoints PURE: os mesmos números podem designar
+   operações de hardware nesses protocolos.
+
+`manager/bootstrap.c` publica o registro após a partida dos serviços
+obrigatórios. Não repita uma partida parcial. Abrir um caminho indisponível
+retorna `ULMK_ESRCH`. Para um nó marcado com `ulmk,custom`, a mesma API de
+abertura e fechamento envia `OPEN` e `CLOSE` genéricos ao dispositivo.
+As operações genéricas de dados e controle não se aplicam a referências PURE.
+
+## 3. Protocolo genérico opcional para servidores personalizados
 
 ### Tipos
 
-O [cabeçalho público](../components/ulmk_device_manager/include/ulmk_device.h)
+O cabeçalho público `include/ulmk_device.h` de `ulmk_userspace_drivers`
 define `ulmk_dev_t`: `ep`, `server`, `class` (`uint16_t`), `instance` e
 `flags` (`uint8_t`), `grant_addr` e `grant_size`. Os dois últimos guardam
 a faixa compartilhada em cache. Mantenha um handle por cliente, serialize o
 acesso e não copie um handle aberto nem edite o cache. `ULMK_DEV_CLASS_NONE`
 vale 0; `ULMK_DEV_CLASS_ECHO` (0xFE) serve para testes.
 
-### Gerenciador
+### Registro dinâmico (apenas para compatibilidade)
+
+As chamadas a seguir pertencem ao protocolo legado de servidores personalizados.
+Não fazem parte da inicialização estática acima. `ulmk_open` consulta o registro
+por IPC e envia `OPEN` ao endpoint recebido. `ulmk_close` envia `CLOSE`.
+Remover o nome não fecha as referências existentes.
 
 ```c
 int ulmk_dev_manager_init(void);
@@ -58,11 +74,10 @@ Inicialize uma vez pela raiz. Se já estiver pronto, o gerenciador volta a
 retornar `ULMK_OK`; falha de alocação retorna `ULMK_ENOMEM`. Se a criação
 da thread falhar, o gerenciador libera o endpoint e invalida o handle para
 que a raiz possa tentar novamente. Se a própria liberação falhar, a
-inicialização retorna esse erro. Informe o
-**TID real do adaptador**: ele recebe os grants de memória e não é
-necessariamente o TID do driver de hardware.
+inicialização retorna esse erro. Informe o **TID real do servidor**:
+ele recebe os grants de memória.
 
-O [registro](../components/ulmk_device_manager/src/registry.c) aceita
+O registro dinâmico em `manager/registry.c` aceita
 `ULMK_DEV_MAX` (16) entradas. Compara os nomes byte a byte, sem normalização.
 O nome começa com `/` e ocupa **2 a 19 bytes antes do NUL**, contando a barra.
 O terminador precisa caber nos 20 bytes da mensagem, embora
@@ -149,7 +164,7 @@ static int echo_ping(void)
 void ulmk_dev_serve(ulmk_ep_t ep, const struct ulmk_dev_ops *ops, void *ctx);
 ```
 
-Com `ep` e `ops` válidos, o [laço servidor](../components/ulmk_device_manager/src/serve.c)
+Com `ep` e `ops` válidos, o laço servidor em `manager/serve.c`
 recebe o pedido, invoca um callback com `ctx` como primeiro argumento e
 responde. A ausência de callback resulta em `ULMK_ENOTSUP`, inclusive para
 `open` e `close`. Implemente ambos mesmo que só retornem sucesso. `read` e
@@ -203,31 +218,20 @@ acessível uma pilha privada ou um ponteiro interno. Um endereço dentro
 dos dados enviados, como o de um framebuffer, também precisa de permissão
 de acesso própria.
 
-## 4. Contratos de classe
+## 4. Cabeçalhos das classes
 
-São convenções de `ulmk_apps/ulmk_device_classes/include/`, não dispositivos
-presentes em toda placa. O mesmo número de requisição pode ter diferentes
-significados conforme a classe.
+Em `../ulmk_userspace_drivers/include/ulmk/`, consulte `adc.h`, `can.h`,
+`screen.h`, `input.h`, `gpio.h`, `pwm.h`, `uart.h`, `i2c.h` e `spi.h`.
+Por exemplo, inclua `<ulmk/can.h>` para CAN. As implementações portáveis de
+PWM e I²C ficam em `classes/pwm/` e `classes/i2c/` nesse repositório.
+A existência de um cabeçalho não garante que a placa implemente a classe
+ou que um caminho específico exista na imagem.
 
-| Cabeçalho | Exemplo de nome | Contrato |
-|---|---|---|
-| `ulmk_device_display.h` | `/dev/disp0` | Geometria por `INFO`, `GET_FB` e `ON` por ioctl, apresentação por escrita |
-| `ulmk_device_input.h` | `/dev/input0` | Leitura de `struct ulmk_input_event` |
-| `ulmk_device_can.h` | `/dev/can0` | Envio e recepção de `struct ulmk_can_frame` |
-| `ulmk_device_pwm.h` | `/dev/pwm0` | Configuração do canal, ajuste do ciclo de trabalho e habilitação por ioctl |
-| `ulmk_device_adc.h` | `/dev/adc0` | Configuração e seleção do canal, leitura de amostra |
-| `ulmk_device_gpio.h` | `/dev/gpio0` | Configuração e consulta por ioctl, alteração por escrita |
+## 5. Servidor personalizado
 
-## 5. Adaptador de placa
-
-Mantenha o estado por instância em memória persistente de usuário. Na raiz,
-inicie o driver, crie o endpoint do adaptador, crie a thread servidora e
-verifique cada resultado antes de registrar. Não inicialize um driver ao
-atender um cliente bloqueado. O adaptador chama o **cliente IPC** do
-driver; só o servidor de hardware acessa registradores.
-
-Uma entrada típica recebe a instância por `arg` e usa callbacks declarados
-pelo adaptador:
+Mantenha o estado por instância em memória persistente de usuário. O próprio
+servidor da instância pode executar `ulmk_dev_serve()` com seus callbacks.
+Não interponha esse laço entre um cliente PURE e seu servidor. Exemplo parcial:
 
 ```c
 static const struct ulmk_dev_ops ops = {
@@ -246,25 +250,31 @@ static void dm_server(void *arg)
 }
 ```
 
-Os BSPs TC275 Lite e Witte Linum não registram mais hardware neste componente.
-Inicie os drivers nativos na thread raiz e use seus clientes IPC.
-O teste independente do SDK usa `ulmk_dev_serve` no eco.
-Os servidores de display e input implementam o protocolo de forma independente.
+O [exemplo do SDK](../tests/sdk_suite/device_manager/root_thread.c) exercita
+o protocolo genérico com dispositivos simulados. Não comprova o suporte a
+classes PURE nem valida hardware físico.
 
 ## 6. Habilitação no build
 
-Declare `REQUIRES ulmk_device_manager` no componente consumidor. Adicione
-`ulmk_device_classes` para usar as funções externas. Habilite as dependências
-com o componente raiz. O [manifesto do gerenciador](../components/ulmk_device_manager/CMakeLists.txt)
-usa `OFF` por padrão no build a partir dos fontes. O [empacotamento do SDK](../tools/sdk_build.sh)
-habilita o componente e distribui `include/component/ulmk_device_manager/ulmk_device.h`
-e `lib/libulmk_comp_ulmk_device_manager_<tag>.a`. Adicione o diretório de
-inclusão e coloque a biblioteca no grupo de linkedição do SDK. Forneça os
-cabeçalhos de classe separadamente. O [Makefile do caso do SDK](../tests/sdk_suite/device_manager/Makefile)
-vincula o componente empacotado e usa cabeçalhos de classe de teste quando
-falta a árvore de aplicações. Os [testes unitários](../tests/device_manager_unit/)
-exercitam os dois laços servidores com IPC simulado e vetores de mensagens
-independentes.
+Mantenha `../ulmk_userspace_drivers` ao lado de `ulmk`. O padrão
+`ULMK_EXTERNAL_COMPONENTS=ulmk_assymetric;ulmk_userspace_drivers` permite
+a descoberta, sem ativar o componente. Adicione `REQUIRES ulmk_userspace_drivers`
+em `ulmk_component_register()` e defina `ULMK_DEVICES_<nome_componente>`
+para a imagem consumidora. Para o componente `board_can_loopback`:
+
+```cmake
+set_property(GLOBAL PROPERTY ULMK_DEVICES_board_can_loopback can0)
+```
+
+`can0` seleciona um nó lógico de `/ulmk-devices` no DTS da placa, com
+`compatible = "ulmk,can"` para CAN. Em execução, use o caminho declarado
+nesse nó. O perfil e o DTS determinam os dispositivos e suas dependências.
+Exportar um recurso físico MMIO não inicia um servidor, e desabilitar um
+dispositivo lógico não revoga por si só um recurso exportado.
+
+Compare o [caso do SDK](../tests/sdk_suite/device_manager/Makefile) com
+os [testes unitários](../tests/device_manager_unit/) do protocolo genérico.
+Para o empacotamento, veja a [compilação do SDK](build_system_spec.pt-BR.md).
 
 ## 7. Próximos passos
 

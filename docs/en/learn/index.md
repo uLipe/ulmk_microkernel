@@ -22,7 +22,8 @@ and QEMU. Building the image for the first time can take a while.
 | Checkouts to place side by side | Lessons that use them |
 |---|---|
 | `ulmk/` | Kernel, built-in examples and SDK suite |
-| `ulmk_apps/` | 03, 05, 06 (board build headers), 09 and 11 |
+| `ulmk_apps/` | 03, 05, 09 and 11 |
+| `ulmk_userspace_drivers/` | 06 and 07: TC275 Lite device profiles |
 | `ulmk_boards/` | 06: TC275 Lite board support package and application |
 | `ulmk_assymetric/` | 10: two firmware images in QEMU |
 

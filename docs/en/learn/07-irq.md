@@ -80,7 +80,8 @@ replacing `board_blinky` with `gpio_led_notify`. When the console prints
 LEDs should exchange states on each high-to-low transition.
 
 Now open `../ulmk_boards/tc275_lite/components/gpio_led_notify/src/root_thread.c`.
-The thread sleeps with `board_timer_sleep_us()` and then calls `gpio_get()`.
+The thread opens `/dev/gpio0` once, then alternates `board_timer_sleep_us_checked()`
+and `ulmk_gpio_get()`.
 The timer wakes the thread, not the pin edge. A pulse between two samples
 can go unnoticed. Compare that with the previous IRQ experiment: which
 information can each mechanism lose?

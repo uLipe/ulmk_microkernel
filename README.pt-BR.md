@@ -50,8 +50,8 @@ os compiladores, o simulador e as ferramentas de depuração.
 
 O primeiro programa já vem neste repositório. Quando precisar, coloque ao lado
 dele o `ulmk_apps` para usar aplicações e serviços, o `ulmk_boards` para
-trabalhar com placas físicas e drivers ou o `ulmk_assymetric` para conversar
-com outro firmware que inicializa de forma independente. O ponto de partida
-em português de cada projeto é o `README.pt-BR.md`.
+placas físicas e backends de hardware, o `ulmk_userspace_drivers` para o
+[gerenciador de dispositivos e clientes tipados](docs/device_manager_spec.pt-BR.md)
+ou o `ulmk_assymetric` para conversar com outro firmware de partida independente.
 
 Licença MIT. Consulte os identificadores SPDX nos arquivos-fonte.

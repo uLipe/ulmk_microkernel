@@ -48,7 +48,7 @@ is the script used by the linker. `--clean` removes the selected build tree.
 ![Inputs and outputs of the firmware and SDK builds](diagrams/build_system_layers.png)
 
 [Editable diagram](diagrams/build_system_layers.drawio). The scan shown is
-for firmware. The SDK only considers in-tree components. On DTS boards,
+for firmware. The SDK skips board and application demos. On DTS boards,
 configuration also generates the memory map and resource inventory.
 
 ## 2. Select a board
@@ -97,7 +97,7 @@ the table, not a parser. List includes outside `dts/` in `ULMK_DTS_DEPENDS`.
    `../ulmk_apps/`, in order. Immediate children with a `CMakeLists.txt` can
    register a component or add subdirectories. It then checks the
    [optional sibling libraries](component_spec.md#optional-sibling-libraries)
-   in `ULMK_EXTERNAL_COMPONENTS` (default: `ulmk_assymetric`).
+   in `ULMK_EXTERNAL_COMPONENTS` (default: `ulmk_assymetric;ulmk_userspace_drivers`).
    The [component API](../cmake/component_api.cmake)
    validates enabled dependencies and rejects a second `ROOT_THREAD`.
 3. Firmware links startup, vectors as applicable, board sources,
@@ -191,17 +191,23 @@ lands in `../build/ulipe-<arch>-sdk/dist/ulmk/`. This directory is shared
 by boards of one architecture: use `--clean` when changing boards or options
 and preserve any distribution you need before rebuilding.
 
-[sdk_build.sh](../tools/sdk_build.sh) configures `ULMK_SDK=ON` and explicitly
-enables `ulmk_device_manager`. SDK selection does not use the firmware's
-`--component` flags or saved list. Board-local demos and sibling packages are
-not scanned. A validation ELF links the root stub against board and kernel;
+[sdk_build.sh](../tools/sdk_build.sh) configures `ULMK_SDK=ON`. The SDK
+ignores saved firmware selections. `build --kernel` accepts only
+`ulmk_userspace_drivers` as an explicit component. The base SDK does not require
+`ulmk_userspace_drivers`. A validation ELF links the root stub against board and kernel;
 component libraries are built and shipped separately, not exercised by that ELF.
+
+For a CAN profile on TC275, add `--component ulmk_userspace_drivers --devices can0`
+to `build --kernel --board ../ulmk_boards/tc275_lite --clean`. Quote multiple device names as one
+semicolon-separated list. In the consumer, add `include/component/ulmk_userspace_drivers/`
+to the include path and `lib/libulmk_comp_ulmk_userspace_drivers_<tag>.a`
+to the link group. The selected devices are fixed when packaging the SDK.
 
 | Path under the distribution | Contents |
 |---|---|
 | `lib/libulmk_kernel_<tag>.a` | Kernel and architecture implementation |
 | `lib/libulmk_board_<tag>.a` | Startup, board services, userspace heap and entry code |
-| `lib/libulmk_comp_<name>_<tag>.a` | Each selected in-tree component |
+| `lib/libulmk_comp_<name>_<tag>.a` | Each component selected for packaging |
 | `linker/linker_<tag>.ld` | Script with archive selectors rewritten to the shipped names |
 | `include/ulmk/`, `include/ulmk_syscall_abi.h` | Public API, DTS `resources.h` when available, and architecture syscall ABI at the include root |
 | `include/board/`, `include/component/<name>/` | Public board and driver headers, and each selected component's headers |
@@ -213,16 +219,15 @@ IRQ attach. [SDK suite rules](../tests/sdk_suite/sdk_case.mk) call the script
 directly for those variants and cache by tag.
 
 For example, with `root.c` providing `ulmk_root_thread()` and `SDK` pointing
-to the distribution, this RV32 link includes the optional device manager:
+to the distribution, this RV32 link uses only the base SDK:
 
 ```bash
 tag=riscv_qemu_riscv_virt_gcc
 riscv-none-elf-gcc -march=rv32imac_zicsr_zifencei -mabi=ilp32 \
     -ffreestanding -nostartfiles -Wl,--gc-sections \
-    -I"$SDK/include" -I"$SDK/include/board" \
-    -I"$SDK/include/component/ulmk_device_manager" root.c \
+    -I"$SDK/include" -I"$SDK/include/board" root.c \
     -T"$SDK/linker/linker_${tag}.ld" -L"$SDK/lib" \
-    -Wl,--start-group -lulmk_comp_ulmk_device_manager_${tag} \
+    -Wl,--start-group \
     -lulmk_board_${tag} -lulmk_kernel_${tag} -Wl,--end-group \
     -o firmware.elf
 ```
@@ -245,8 +250,9 @@ prologue uses `EXTERN` to pull in reset and vector objects as needed.
    [ulmk_kern_main](../kernel/kernel_main.c) initializes the kernel heap,
    prepares idle threads and the root, and starts scheduling.
 4. The only initial userspace entry is `ulmk_root_thread(const ulmk_boot_info_t *info)`,
-   at driver privilege on CPU 0. It starts `board_services_init(info)` and
-   application services in dependency order, then calls `ulmk_thread_exit()`.
+   at driver privilege on CPU 0. It starts services in dependency order
+   using `ulmk_device_manager_init(info)` for device profiles or a BSP
+   initializer such as `board_services_init(info)` for a native build.
    Applications do not define `main()` or call kernel initialization.
 
 Use strong definitions for board hooks. An archive member containing a weak

@@ -16,7 +16,7 @@ decisão de **quando** acender, a tradução para um pino e o acesso ao hardware
 ## Experimento: observe duas saídas
 
 O QEMU TriCore não substitui o kit `KIT_AURIX_TC275_LITE` nesta experiência.
-Sem placa, use a captura e siga o código. Para compilar, tenha `../ulmk_apps/`,
+Sem placa, use a captura e siga o código. Para compilar, tenha `../ulmk_userspace_drivers/`,
 `../ulmk_boards/` e os headers TC27D indicados em
 `../ulmk_boards/tc275_lite/deps/README.pt-BR.md`. Na raiz de `ulmk`:
 
@@ -51,7 +51,8 @@ placa: o anúncio serial sozinho não demonstra que os pinos mudaram.
 Os caminhos a seguir partem de `../ulmk_boards/tc275_lite/`.
 
 1. Em `components/board_blinky/src/root_thread.c`, a raiz chama
-   `board_services_init`. Em `board_services.c`, `gpio_init(0u)` inicia o
+   `ulmk_device_manager_init(info)` com o perfil `base`. Em
+   `board_services.c`, `gpio_init(0u)` inicia o
    servidor antes da configuração dos LEDs.
 2. `board_leds.c` converte LED1 e LED2 em P00.5 e P00.6. `board_leds_set`
    inverte o nível antes de chamar `gpio_set`; `board_leds_get` desfaz a

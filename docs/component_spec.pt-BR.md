@@ -15,7 +15,7 @@ o que executar, em que ordem e com quais permissões.
 | Necessidade | Exemplo | Quem inicia? |
 |---|---|---|
 | Uma aplicação completa | [hello_world](../components/hello_world/CMakeLists.txt) | O kernel inicia a `ROOT_THREAD` da aplicação. |
-| Infraestrutura reutilizável em espaço de usuário | [ulmk_device_manager](../components/ulmk_device_manager/CMakeLists.txt) | A aplicação chama a [API do gerenciador](../components/ulmk_device_manager/include/ulmk_device.h). |
+| Infraestrutura reutilizável em espaço de usuário | `../ulmk_userspace_drivers/` | A aplicação usa o [gerenciador e os clientes tipados](device_manager_spec.pt-BR.md). |
 | Um serviço específico da placa | [Console do TC3xx](../boards/qemu_tc3xx/board_console.c) | A raiz chama `board_services_init(info)`. O BSP fornece o serviço entre os fontes da placa. |
 | Uma demonstração específica de um kit | `<board>/components/<name>/` | Selecione a placa e o componente raiz da demonstração. |
 
@@ -68,7 +68,7 @@ ulmk_component_register(
 
 Para criar uma biblioteca reutilizável, omita `ROOT_THREAD` e o fonte da
 raiz. Uma aplicação que usa o gerenciador de dispositivos pode acrescentar
-`REQUIRES ulmk_device_manager` em uma linha própria antes de `ROOT_THREAD`.
+`REQUIRES ulmk_userspace_drivers` em uma linha própria antes de `ROOT_THREAD`.
 Use nomes literais e um registro por pacote final para que o `dev.py`
 consiga ler o manifesto sem executar o CMake.
 
@@ -97,7 +97,7 @@ Para pacotes da placa, mantenha o registro diretamente em
 
 ### Bibliotecas opcionais em repositórios irmãos
 
-No firmware, o CMake também visita a raiz de `../ulmk_assymetric/` quando
+No firmware, o CMake visita a raiz de cada repositório irmão de confiança quando
 existem `CMakeLists.txt` e `cmake/ulmk_component.cmake`. No modo componente,
 o primeiro arquivo inclui o segundo. Coloque um único registro literal no
 segundo para que o `dev.py` o encontre sem executar a compilação independente.
@@ -116,7 +116,8 @@ repositório, as demais compilações continuam funcionando, mas solicitar
 explicitamente o componente ausente gera erro.
 
 `ULMK_EXTERNAL_COMPONENTS` lista os **nomes dos diretórios irmãos** de confiança,
-separados por ponto e vírgula. O padrão é `ulmk_assymetric`. Defina a variável
+separados por ponto e vírgula. O padrão é `ulmk_assymetric;ulmk_userspace_drivers`.
+Use aspas na lista no shell. Defina a variável
 de ambiente para o `dev.py` ou passe `-DULMK_EXTERNAL_COMPONENTS=...` ao CMake.
 Uma lista vazia desativa a busca, por exemplo `ULMK_EXTERNAL_COMPONENTS= python3
 tools/dev.py build --no-components`. Isso não afeta `../ulmk_apps/`.
@@ -140,8 +141,9 @@ consumidor habilitado e rejeita duas raízes ativas. Sem raiz, a
 [implementação padrão](../stub/root_thread_stub.c) encerra a thread. A opção
 no manifesto não substitui a definição da função em C.
 
-**No modo SDK**, a busca se restringe a `components/`. O [script de empacotamento](../tools/sdk_build.sh)
-seleciona `ulmk_device_manager` independentemente das escolhas do firmware.
+**No modo SDK**, a busca inclui `components/` e repositórios irmãos de
+confiança habilitados explicitamente. O [script de empacotamento](../tools/sdk_build.sh)
+não usa a seleção de aplicações do firmware.
 As bibliotecas selecionadas são distribuídas como `libulmk_comp_<name>_<tag>.a`,
 com cabeçalhos em `include/component/<name>/`. O ELF de validação usa a raiz
 padrão e o consumidor do SDK fornece a raiz real. Veja a
@@ -154,9 +156,11 @@ com privilégio de driver, as capacidades iniciais e os IDs de recursos
 disponíveis. Não há `main()` nem lista automática de inicializadores. Use os
 dados de boot durante a partida e copie os campos necessários depois dela.
 
-1. Inicie os serviços da placa necessários à aplicação com `board_services_init(info)`.
-2. Inicialize os serviços compartilhados antes dos clientes. Para drivers,
-   chame o inicializador de cada instância a partir da raiz, nunca de outro servidor.
+1. Para um perfil de dispositivos, chame `ulmk_device_manager_init(info)` e
+   confira o resultado. Para um exemplo nativo como `hello_world`, use
+   `board_services_init(info)` em seu lugar.
+2. Inicialize os serviços compartilhados antes dos clientes. Não inicie os
+   mesmos serviços duas vezes nem inicie drivers a partir de outro servidor.
 3. Crie as threads da aplicação apenas com os direitos necessários. Termine com
    `ulmk_thread_exit()` ou mantenha a raiz ativa se ela também atuar como supervisora.
 

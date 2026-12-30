@@ -15,7 +15,7 @@ capabilities.
 | Need | Example | Who starts it? |
 |---|---|---|
 | A complete application | [hello_world](../components/hello_world/CMakeLists.txt) | The kernel starts the application's `ROOT_THREAD`. |
-| Reusable userspace infrastructure | [ulmk_device_manager](../components/ulmk_device_manager/CMakeLists.txt) | The application calls the [manager API](../components/ulmk_device_manager/include/ulmk_device.h). |
+| Reusable userspace infrastructure | `../ulmk_userspace_drivers/` | The application uses the [manager and typed clients](device_manager_spec.md). |
 | A board-specific service | [TC3xx console](../boards/qemu_tc3xx/board_console.c) | The root calls `board_services_init(info)`. The BSP supplies the service as a board source. |
 | A demo tied to a kit | `<board>/components/<name>/` | Select the board and the demo's root component. |
 
@@ -67,7 +67,7 @@ ulmk_component_register(
 ```
 
 For a reusable library, omit `ROOT_THREAD` and the root source. An application
-using the device manager can add `REQUIRES ulmk_device_manager` on its own
+using the device manager can add `REQUIRES ulmk_userspace_drivers` on its own
 line before `ROOT_THREAD`. Use literal names and one registration per leaf
 so the frontend can read the manifest without evaluating CMake.
 
@@ -94,7 +94,7 @@ keep the registration directly under `<board>/components/<name>/`.
 
 ### Optional sibling libraries
 
-For firmware, CMake also visits the root of `../ulmk_assymetric/` if both
+For firmware, CMake visits each trusted sibling's root if both
 `CMakeLists.txt` and `cmake/ulmk_component.cmake` exist. The first file
 includes the second in component mode. Put one literal registration in the
 second file so `dev.py` can discover it without running the standalone build.
@@ -112,7 +112,8 @@ ulmk_assymetric`; then select only the client. Without the checkout, other
 builds still work, but explicitly requesting the missing component fails.
 
 `ULMK_EXTERNAL_COMPONENTS` lists trusted **sibling directory names**, separated
-by semicolons. It defaults to `ulmk_assymetric`. Set it in the environment
+by semicolons. It defaults to `ulmk_assymetric;ulmk_userspace_drivers`.
+Quote the list in the shell. Set it in the environment
 for `dev.py`, or pass `-DULMK_EXTERNAL_COMPONENTS=...` to CMake. An empty
 list skips discovery altogether, e.g. `ULMK_EXTERNAL_COMPONENTS= python3
 tools/dev.py build --no-components`. This does not affect `../ulmk_apps/`.
@@ -135,8 +136,9 @@ or disabled dependency of an enabled consumer, and rejects two enabled roots.
 With no root, [the default implementation](../stub/root_thread_stub.c) exits.
 A manifest flag cannot supply a missing C definition.
 
-**SDK mode** scans only `components/`. [The packaging script](../tools/sdk_build.sh)
-selects `ulmk_device_manager` independently of the firmware choices. Selected
+**SDK mode** scans `components/` and explicitly enabled trusted siblings.
+[The packaging script](../tools/sdk_build.sh) does not use the firmware's
+application selection. Selected
 libraries ship as `libulmk_comp_<name>_<tag>.a` with headers under
 `include/component/<name>/`. The validation ELF uses the stub, and the SDK
 consumer provides the real root. See [SDK integration](build_system_spec.md).
@@ -148,9 +150,11 @@ privilege with the initial capabilities and available resource IDs. There is
 no `main()` or automatic list of initializers. Use the boot information during
 bootstrap and copy fields needed later.
 
-1. Start the board services the application needs via `board_services_init(info)`.
-2. Initialize shared services before their clients. For drivers, call each
-   instance's initializer from the root, not from another server.
+1. For a device profile, call `ulmk_device_manager_init(info)` and check
+   its result. For a native example such as `hello_world`, use
+   `board_services_init(info)` instead.
+2. Initialize shared services before their clients. Do not start the same
+   services twice or start drivers from another server.
 3. Create application threads with only the rights they need. Finish with
    `ulmk_thread_exit()` or remain active if the root has a supervisory role.
 

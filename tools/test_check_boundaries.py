@@ -219,14 +219,27 @@ class Boundaries(unittest.TestCase):
         self.assertIn("[client-hal]", out)
         self.assertIn("boards/other/drivers/qspi/src/client.c:2: error [ipc-layout]", out)
 
-    def test_dm_is_allowed_only_outside_the_native_paths(self):
-        dm = '#include <ulmk_device.h>\nulmk_open("/dev/echo0", &dev);'
-        self.write("components/ulmk_device_manager/src/client.c", dm)
-        self.write("components/ulmk_device_manager/CMakeLists.txt", "NAME ulmk_device_manager")
+    def test_dm_consumers_and_backend_bindings(self):
+        dm = '#include <ulmk_device.h>\nulmk_device_open("/dev/echo0", &dev);'
+        requires = "REQUIRES ulmk_userspace_drivers"
+        self.write("CMakeLists.txt", 'set(ULMK_EXTERNAL_COMPONENTS "ulmk_userspace_drivers")')
         self.write("tests/sdk_suite/device_manager/root.c", dm)
-        self.write("../a/ulmk_device_classes/include/ulmk_device_display.h", dm)
         self.write("../a/silicon/silicon_device_manager/src/root_thread.c", dm)
-        self.write("../a/silicon/silicon_device_manager/CMakeLists.txt", "REQUIRES ulmk_device_manager")
+        self.write("../a/silicon/silicon_device_manager/CMakeLists.txt", requires)
+        self.write("../a/display_hello/CMakeLists.txt", requires)
+        self.write("../a/display_touch/src/root_thread.c", dm)
+        self.write("../a/lvgl_benchmark/src/port_disp.h", "#include <ulmk/screen.h>")
+        self.write("../a/tests/Makefile", "CPPFLAGS += -I../ulmk_userspace_drivers/include")
+        self.write("../a/tests/dirty.c", dm)
+        self.write("../b/kit/components/demo/CMakeLists.txt", requires)
+        self.write("../b/kit/components/demo/root.c", dm)
+        self.write("../b/common/drivers.cmake", "if(ULMK_COMP_ulmk_userspace_drivers_ENABLED)")
+        self.write("../b/kit/drivers/qspi/src/server.c", """
+            #include <ulmk/driver.h>
+            struct ulmk_device_binding result;
+            static const struct ulmk_dev_ops ops;
+            ulmk_dev_serve(ep, &ops, ctx);
+        """)
         self.write("../a/tests/standalone.c", dm)
         self.write("../b/kit/board_services.c", """
             /* #include <ulmk_device.h> */
@@ -241,17 +254,19 @@ class Boundaries(unittest.TestCase):
         """)
         self.check(0, "--boards", "../b", "--apps", "../a")
         bad = {
+            "kernel/init.c": "ulmk_device_manager_init(info);",
+            "include/ulmk/boot.h": "#include <ulmk/driver.h>",
+            "arch/new/port.c": "ulmk_open(path, &dev);",
             "../b/kit/board_services.c": '#include "board_devices.h"',
             "../b/kit/drivers/adc/src/client.c": "ulmk_dev_t dev;",
+            "../b/kit/drivers/can/src/server.c": "ulmk_dev_register(path, ep, tid, 0, 0);",
+            "../b/kit/drivers/pwm/src/hardware.c": 'ulmk_device_open("/dev/pwm", &pwm);',
+            "../b/kit/drivers/gpio/src/server.c": 'const char *path = "/dev/gpio0";',
             "../b/kit/drivers/pwm_dm/src/server.c": "int dummy;",
-            "../b/kit/board.cmake": "set(ULMK_COMP_ulmk_device_manager_ENABLED ON CACHE BOOL x FORCE)",
+            "../b/kit/board.cmake": "set(ULMK_COMP_ulmk_userspace_drivers_ENABLED ON)",
             "../b/kit/deps/driver.cmake": "if(EXISTS ${ROOT}/ulmk_device_classes/include)",
-            "../b/kit/components/demo/CMakeLists.txt": "REQUIRES ulmk_device_manager",
-            "../b/kit/components/demo/root.c": 'const char *path = "/dev/gpio0";',
-            "../a/display_hello/CMakeLists.txt": "REQUIRES ulmk_device_classes",
-            "../a/display_touch/src/root_thread.c": "board_devices_register();",
-            "../a/lvgl_benchmark/src/port_disp.h": "#include <ulmk_device_display.h>",
-            "../a/tests/dirty.c": "ulmk_write(dev, data, len);",
+            "../b/kit/drivers/pwm/CMakeLists.txt": requires,
+            "../a/display_hello/CMakeLists.txt": "REQUIRES ulmk_device_manager",
             "../a/tests/Makefile": "CPPFLAGS += -I../ulmk_device_classes/include",
             "boards/x/board.cmake": "list(APPEND SOURCES board_devices.c)",
         }
@@ -262,37 +277,55 @@ class Boundaries(unittest.TestCase):
             self.assertIn(f"{path.removeprefix('../b/').removeprefix('../a/')}:1: error [native-dm]",
                           out)
 
+    def test_consumers_cannot_import_private_driver_headers(self):
+        self.write("../d/classes/pwm/_protocol.h", "")
+        self.write("../d/classes/pwm/server.c", '#include "_protocol.h"')
+        self.write("../b/kit/drivers/pwm/src/server.c", "#include <pwm/_protocol.h>")
+        args = ("--boards", "../b", "--drivers", "../d")
+        self.check(0, *args)
+        self.write("../b/kit/components/demo/root.c", '#include "pwm/_protocol.h"')
+        self.write("../b/kit/components/demo/CMakeLists.txt",
+                   "include_directories(drivers/pwm/src)")
+        self.write("../a/display_hello/src/root.c", '#include "device_internal.h"')
+        self.write("../d/classes/pwm/client.c", "msg.words[0] = 1; REG_WRITE(reg, 1);")
+        out = self.check(1, *args, "--apps", "../a")
+        self.assertEqual(out.count("[driver-private]"), 3)
+        self.assertIn("[client-mmio]", out)
+        self.assertIn("[ipc-layout]", out)
+
     def test_native_build_checks_realized_dependencies(self):
-        self.write("build/CMakeCache.txt", "_ULMK_ALL_COMPONENTS:INTERNAL=ulmk_device_manager\n"
-                   "ULMK_COMP_ulmk_device_manager_ENABLED:BOOL=OFF\n")
+        self.write("build/CMakeCache.txt", "_ULMK_ALL_COMPONENTS:INTERNAL=ulmk_userspace_drivers\n"
+                   "ULMK_COMP_ulmk_userspace_drivers_ENABLED:BOOL=OFF\n"
+                   "ULMK_CHIP_DIR:PATH=/b/witte_linum\n")
         self.write("build/compile_commands.json", '[{"file":"pwm.c"}]')
         self.write("build/ulmk.map", "LOAD pwm.c.o\n")
         self.check(0, "--native-build", "build")
-        self.write("build/CMakeCache.txt", "ULMK_COMP_ulmk_device_manager_ENABLED:BOOL=ON\n")
+        self.write("build/CMakeCache.txt", "ULMK_COMP_ulmk_userspace_drivers_ENABLED:BOOL=ON\n")
         self.write("build/compile_commands.json",
-                   '[{"file":"pwm.c","command":"cc -I/ulmk_device_classes/include"}]')
+                   '[{"file":"pwm.c","command":"cc -I/ulmk_userspace_drivers/include"}]')
         self.write("build/ulmk.map", "    0x80000000 ulmk_dev_serve\n")
         out = self.check(1, "--native-build", "build", "--native-build", "absent")
         self.assertEqual(out.count("[native-dm]"), 3)
         self.assertEqual(out.count("missing native build artifact"), 3)
 
-    def test_native_pilots_require_both_backends_and_per_source_includes(self):
+    def test_drivers_build_requires_both_backends_and_per_source_includes(self):
         self.write("build/CMakeCache.txt", "ULMK_CHIP_DIR:PATH=/b/witte_linum\n")
-        self.write("build/ulmk.map", "LOAD pwm.c.o\n")
+        self.write("build/ulmk.map", "LOAD libulmk_comp_ulmk_userspace_drivers.a\n")
         commands = """[
-            {"file":"/b/common/i2c/server.c","command":"cc -I/b/witte_linum/drivers/i2c/src"},
-            {"file":"/b/common/pwm/server.c"},
+            {"file":"/ulmk_userspace_drivers/classes/i2c/server.c",
+             "command":"cc -I/b/witte_linum/drivers/i2c/src"},
+            {"file":"/ulmk_userspace_drivers/classes/pwm/server.c"},
             {"file":"/b/witte_linum/drivers/i2c/src/hardware.c"},
             {"file":"/b/witte_linum/drivers/pwm/src/hardware.c"}
         ]"""
         self.write("build/compile_commands.json", commands)
-        self.check(0, "--native-build", "build")
+        self.check(0, "--drivers-build", "build")
         exposed = commands.replace("cc -I", "cc -I/b/witte_linum/deps/cmsis_core -I")
         self.write("build/compile_commands.json", exposed)
-        self.assertIn("[vendor-private]", self.check(1, "--native-build", "build"))
+        self.assertIn("[vendor-private]", self.check(1, "--drivers-build", "build"))
         self.write("build/compile_commands.json", commands.replace("pwm/src/hardware.c", "foo.c")
-                   .replace("common/i2c/server.c", "app/client.c"))
-        out = self.check(1, "--native-build", "build")
+                   .replace("classes/i2c/server.c", "app/client.c"))
+        out = self.check(1, "--drivers-build", "build")
         self.assertIn("[driver-private] i2c", out)
         self.assertEqual(out.count("missing pilot source"), 2)
         self.write("build/compile_commands.json", "[]")

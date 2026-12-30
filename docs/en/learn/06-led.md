@@ -18,7 +18,7 @@ hardware access.
 
 TriCore QEMU can't replace the `KIT_AURIX_TC275_LITE` for this experiment.
 Without a board, use the recording and follow the code. To build, you'll need
-`../ulmk_apps/`, `../ulmk_boards/` and the TC27D headers described in
+`../ulmk_userspace_drivers/`, `../ulmk_boards/` and the TC27D headers described in
 `../ulmk_boards/tc275_lite/deps/README.md`. From the root of `ulmk`:
 
 ```sh
@@ -52,7 +52,8 @@ board: the serial banner alone doesn't show that the pins changed.
 The following paths start at `../ulmk_boards/tc275_lite/`.
 
 1. In `components/board_blinky/src/root_thread.c`, root calls
-   `board_services_init`. In `board_services.c`, `gpio_init(0u)` starts the
+   `ulmk_device_manager_init(info)` with the `base` profile. In
+   `board_services.c`, `gpio_init(0u)` starts the
    server before LED configuration.
 2. `board_leds.c` maps LED1 and LED2 to P00.5 and P00.6. `board_leds_set`
    inverts the level before calling `gpio_set`; `board_leds_get` reverses

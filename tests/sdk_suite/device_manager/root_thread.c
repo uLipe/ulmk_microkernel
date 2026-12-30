@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * device_manager — echo / display / input dummies via ulmk_device_manager
- * (sdk_suite / QEMU).
+ * device_manager — custom echo, display and pointer protocols on QEMU.
  */
 #include <string.h>
 #include <ulmk_device.h>

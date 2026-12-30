@@ -81,7 +81,8 @@ gravação trocando `board_blinky` por `gpio_led_notify`. Quando aparecer
 Os LEDs devem trocar de estado a cada transição de nível alto para baixo.
 
 Agora abra `../ulmk_boards/tc275_lite/components/gpio_led_notify/src/root_thread.c`.
-A thread dorme com `board_timer_sleep_us()` e depois lê `gpio_get()`.
+A thread abre `/dev/gpio0` uma vez e alterna `board_timer_sleep_us_checked()`
+e `ulmk_gpio_get()`.
 O temporizador a acorda, não a borda no pino. Um pulso inteiro entre duas
 leituras pode passar despercebido. Compare com a IRQ do exercício anterior:
 que informação se perde em cada caso?

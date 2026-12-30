@@ -18,6 +18,7 @@
 
 typedef uint32_t ulmk_ep_t;
 typedef uint32_t ulmk_tid_t;
+typedef struct ulmk_boot_info ulmk_boot_info_t;
 
 #define ULMK_EP_INVALID		((ulmk_ep_t)0u)
 #define ULMK_TID_INVALID	((ulmk_tid_t)0u)

@@ -202,21 +202,27 @@ if(NOT ULMK_SDK)
         endforeach()
     endif()
 
-    # Only trusted siblings with a component manifest, never a glob of ../*.
-    set(ULMK_EXTERNAL_COMPONENTS "ulmk_assymetric" CACHE STRING
-        "Optional sibling component repositories (semicolon-separated)")
-    list(REMOVE_DUPLICATES ULMK_EXTERNAL_COMPONENTS)
-    foreach(_repo IN LISTS ULMK_EXTERNAL_COMPONENTS)
-        if(NOT "${_repo}" MATCHES "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
-            message(FATAL_ERROR "Expected a sibling repository name, got '${_repo}'")
-        endif()
-        set(_dir "${CMAKE_SOURCE_DIR}/../${_repo}")
-        if(EXISTS "${_dir}/cmake/ulmk_component.cmake" AND
-           EXISTS "${_dir}/CMakeLists.txt")
-            add_subdirectory("${_dir}" "${CMAKE_BINARY_DIR}/external/${_repo}")
-        endif()
-    endforeach()
 endif()
+
+# Only trusted siblings with a component manifest, never a glob of ../*.
+set(ULMK_EXTERNAL_COMPONENTS "ulmk_assymetric;ulmk_userspace_drivers" CACHE STRING
+        "Optional sibling component repositories (semicolon-separated)")
+list(REMOVE_DUPLICATES ULMK_EXTERNAL_COMPONENTS)
+foreach(_repo IN LISTS ULMK_EXTERNAL_COMPONENTS)
+    if(NOT "${_repo}" MATCHES "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+        message(FATAL_ERROR "Expected a sibling repository name, got '${_repo}'")
+    endif()
+    if(ULMK_SDK AND NOT ULMK_COMP_${_repo}_ENABLED)
+        continue()
+    endif()
+    set(_dir "${CMAKE_SOURCE_DIR}/../${_repo}")
+    if(EXISTS "${_dir}/cmake/ulmk_component.cmake" AND
+       EXISTS "${_dir}/CMakeLists.txt")
+        add_subdirectory("${_dir}" "${CMAKE_BINARY_DIR}/external/${_repo}")
+    elseif(ULMK_COMP_${_repo}_ENABLED)
+        message(FATAL_ERROR "Missing external component: ${_repo}")
+    endif()
+endforeach()
 
 ulmk_components_finalize()
 

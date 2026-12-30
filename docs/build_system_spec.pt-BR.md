@@ -49,7 +49,7 @@ O diretório `../build` do host é montado em `/build` e o repositório em
 ![Entradas e saídas da compilação do firmware e do SDK](assets/diagrams/build_system_layers.pt-BR.png)
 
 [Diagrama editável](assets/diagrams/build_system_layers.pt-BR.drawio). A busca por componentes
-na figura vale para o firmware. O SDK só considera componentes deste repositório.
+na figura vale para o firmware. O SDK exclui as demos da placa e das aplicações.
 Em placas com DTS, a configuração também gera o mapa de memória e o inventário
 de recursos.
 
@@ -100,7 +100,7 @@ que ficam fora de `dts/`.
    repositório irmão opcional `../ulmk_apps/`. Cada subdiretório imediato com
    `CMakeLists.txt` pode registrar um componente ou incluir subdiretórios.
    Em seguida procura as [bibliotecas opcionais em repositórios irmãos](component_spec.pt-BR.md#bibliotecas-opcionais-em-repositórios-irmãos)
-   de `ULMK_EXTERNAL_COMPONENTS` (padrão: `ulmk_assymetric`).
+   de `ULMK_EXTERNAL_COMPONENTS` (padrão: `ulmk_assymetric;ulmk_userspace_drivers`).
    A [API de componentes](../cmake/component_api.cmake) valida as dependências
    habilitadas e rejeita um segundo `ROOT_THREAD`.
 3. O firmware inclui fora de `libulmk_kernel.a` o código de partida, os vetores
@@ -197,18 +197,25 @@ seleciona `-Os` para esses fontes, sem alterar serviços da placa ou componentes
 esse diretório: use `--clean` ao trocar de placa ou opções e guarde uma cópia
 da distribuição anterior se precisar dela.
 
-[sdk_build.sh](../tools/sdk_build.sh) configura `ULMK_SDK=ON` e habilita
-explicitamente `ulmk_device_manager`. A seleção do SDK não usa `--component`
-nem a lista salva do firmware. A busca exclui demos da placa e pacotes dos
-repositórios irmãos. Um ELF de validação liga a thread raiz padrão às bibliotecas
+[sdk_build.sh](../tools/sdk_build.sh) configura `ULMK_SDK=ON`. O SDK ignora
+a seleção salva do firmware. `build --kernel` só aceita `ulmk_userspace_drivers`
+como componente explícito. O SDK básico
+dispensa `ulmk_userspace_drivers`. Um ELF de validação liga a raiz padrão às bibliotecas
 da placa e do kernel. As bibliotecas de componentes são compiladas e distribuídas
 separadamente; esse ELF não as exercita.
+
+Para um perfil CAN no TC275, acrescente `--component ulmk_userspace_drivers --devices can0`
+a `build --kernel --board ../ulmk_boards/tc275_lite --clean`. Para vários dispositivos, use uma
+lista entre aspas separada por ponto e vírgula. No consumidor, adicione
+`include/component/ulmk_userspace_drivers/` aos caminhos de inclusão e
+`lib/libulmk_comp_ulmk_userspace_drivers_<tag>.a` ao grupo de linkedição.
+A seleção de dispositivos fica definida ao empacotar o SDK.
 
 | Caminho na distribuição | Conteúdo |
 |---|---|
 | `lib/libulmk_kernel_<tag>.a` | Kernel e implementação da arquitetura |
 | `lib/libulmk_board_<tag>.a` | Partida, serviços da placa, heap e entrada das threads de usuário |
-| `lib/libulmk_comp_<name>_<tag>.a` | Cada componente selecionado deste repositório |
+| `lib/libulmk_comp_<name>_<tag>.a` | Cada componente selecionado para empacotamento |
 | `linker/linker_<tag>.ld` | Script com os seletores ajustados aos nomes das bibliotecas distribuídas |
 | `include/ulmk/`, `include/ulmk_syscall_abi.h` | API pública, `resources.h` do DTS quando disponível e ABI de syscalls da arquitetura na raiz dos includes |
 | `include/board/`, `include/component/<name>/` | Cabeçalhos públicos da placa, dos drivers e dos componentes selecionados |
@@ -220,17 +227,15 @@ As [regras da suíte do SDK](../tests/sdk_suite/sdk_case.mk) chamam o script
 diretamente para essas variantes e mantêm um cache por tag.
 
 Por exemplo, com `root.c` fornecendo `ulmk_root_thread()` e `SDK` apontando
-para a distribuição, esta ligação para RV32 inclui o gerenciador de dispositivos
-opcional:
+para a distribuição, esta ligação para RV32 usa apenas o SDK básico:
 
 ```bash
 tag=riscv_qemu_riscv_virt_gcc
 riscv-none-elf-gcc -march=rv32imac_zicsr_zifencei -mabi=ilp32 \
     -ffreestanding -nostartfiles -Wl,--gc-sections \
-    -I"$SDK/include" -I"$SDK/include/board" \
-    -I"$SDK/include/component/ulmk_device_manager" root.c \
+    -I"$SDK/include" -I"$SDK/include/board" root.c \
     -T"$SDK/linker/linker_${tag}.ld" -L"$SDK/lib" \
-    -Wl,--start-group -lulmk_comp_ulmk_device_manager_${tag} \
+    -Wl,--start-group \
     -lulmk_board_${tag} -lulmk_kernel_${tag} -Wl,--end-group \
     -o firmware.elf
 ```
@@ -255,9 +260,10 @@ reset e vetores necessários.
    [ulmk_kern_main](../kernel/kernel_main.c) inicializa o heap do kernel,
    prepara as threads ociosas e a raiz e inicia o escalonamento.
 4. A única entrada inicial de usuário é `ulmk_root_thread(const ulmk_boot_info_t *info)`,
-   com privilégio de driver na CPU 0. Ela chama `board_services_init(info)`,
-   inicia os serviços da aplicação na ordem das dependências e chama
-   `ulmk_thread_exit()`. A aplicação não define `main()` nem inicializa o kernel.
+   com privilégio de driver na CPU 0. Ela inicia os serviços em ordem de
+   dependência usando `ulmk_device_manager_init(info)` para perfis de dispositivos
+   ou uma função do BSP como `board_services_init(info)` no build nativo.
+   A aplicação não define `main()` nem inicializa o kernel.
 
 Use definições fortes para os ganchos da placa. Uma implementação fraca em uma
 biblioteca estática pode satisfazer uma referência antes que o linker extraia a
