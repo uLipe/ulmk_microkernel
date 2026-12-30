@@ -75,8 +75,13 @@ definem o que significa o sucesso de uma chamada.
 
 Na raiz do kernel, dentro do contêiner de desenvolvimento, execute
 `python3 tools/check_boundaries.py`. Para incluir os repositórios montados,
-acrescente `--boards ../ulmk_boards`, `--apps ../ulmk_apps` ou
-`--amp ../ulmk_assymetric`. Erros bloqueiam a verificação. Notas indicam
+acrescente `--boards ../ulmk_boards`, `--apps ../ulmk_apps`,
+`--amp ../ulmk_assymetric` e `--drivers ../ulmk_userspace_drivers`. Cada
+classe precisa de cliente, codec, servidor e teste de conformidade.
+Use `--drivers-build DIR` em um build com `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`
+para comparar os fontes compilados com o inventário da placa. Use
+`--native-build DIR` para o kernel sem drivers.
+Erros bloqueiam a verificação. Notas indicam
 pontos para revisar, sem exigir reescrita. O verificador analisa includes
 diretos e tokens do código, sem expandir macros nem seguir chamadas indiretas.
 

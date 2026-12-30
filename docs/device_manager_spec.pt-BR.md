@@ -222,8 +222,10 @@ de acesso própria.
 
 Em `../ulmk_userspace_drivers/include/ulmk/`, consulte `adc.h`, `can.h`,
 `screen.h`, `input.h`, `gpio.h`, `pwm.h`, `uart.h`, `i2c.h` e `spi.h`.
-Por exemplo, inclua `<ulmk/can.h>` para CAN. As implementações portáveis de
-PWM e I²C ficam em `classes/pwm/` e `classes/i2c/` nesse repositório.
+Por exemplo, inclua `<ulmk/can.h>` para CAN. As nove classes fornecem cliente,
+codec e servidor em `classes/<classe>/`. O BSP associa cada instância às
+operações de hardware; o gerenciador não participa da transferência.
+
 A existência de um cabeçalho não garante que a placa implemente a classe
 ou que um caminho específico exista na imagem.
 

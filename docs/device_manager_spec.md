@@ -216,8 +216,10 @@ arrangement.
 
 Under `../ulmk_userspace_drivers/include/ulmk/` look for `adc.h`, `can.h`,
 `screen.h`, `input.h`, `gpio.h`, `pwm.h`, `uart.h`, `i2c.h` and `spi.h`.
-For example, include `<ulmk/can.h>` for CAN. The portable PWM and I²C
-implementations live in `classes/pwm/` and `classes/i2c/` in that repository.
+For example, include `<ulmk/can.h>` for CAN. All nine classes provide a client,
+codec and server under `classes/<class>/`. The BSP binds each instance to
+hardware operations; transfers do not go through the manager.
+
 Header availability does not imply that a board implements the class or
 that a particular path exists in the image.
 

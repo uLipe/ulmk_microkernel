@@ -69,7 +69,12 @@ programming belong there; they do not determine what a successful call means.
 
 From the kernel checkout in the dev container, run
 `python3 tools/check_boundaries.py`. Add `--boards ../ulmk_boards`,
-`--apps ../ulmk_apps` or `--amp ../ulmk_assymetric` for mounted siblings.
+`--apps ../ulmk_apps`, `--amp ../ulmk_assymetric` and
+`--drivers ../ulmk_userspace_drivers` for mounted siblings. The driver check
+requires a client, codec, server and conformance test for each class.
+Use `--drivers-build DIR` on a build configured with
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` to check compiled sources against the
+board inventory. Use `--native-build DIR` for a kernel without drivers.
 Errors block the check. Notes flag code to review, not mandatory rewrites.
 The checker inspects direct includes and source tokens, not expanded macros
 or indirect calls.
