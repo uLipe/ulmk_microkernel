@@ -246,8 +246,9 @@ static void dm_server(void *arg)
 }
 ```
 
-Para um exemplo em hardware, veja `tc275_lite/drivers/adc_dm/src/server.c`
-na árvore externa `ulmk_boards`. O caso do SDK usa `ulmk_dev_serve` no eco.
+Os BSPs TC275 Lite e Witte Linum não registram mais hardware neste componente.
+Inicie os drivers nativos na thread raiz e use seus clientes IPC.
+O teste independente do SDK usa `ulmk_dev_serve` no eco.
 Os servidores de display e input implementam o protocolo de forma independente.
 
 ## 6. Habilitação no build

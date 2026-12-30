@@ -239,9 +239,10 @@ static void dm_server(void *arg)
 }
 ```
 
-For a hardware example see `tc275_lite/drivers/adc_dm/src/server.c` in the
-external `ulmk_boards` tree. The SDK case uses `ulmk_dev_serve` for echo.
-Its display and input servers implement the wire protocol independently.
+The TC275 Lite and Witte Linum BSPs no longer register hardware with this
+component. Start the native drivers from the root thread and use their IPC
+clients. The independent SDK case uses `ulmk_dev_serve` for echo. Its display
+and input servers implement the wire protocol independently.
 
 ## 6. Enabling in a build
 
