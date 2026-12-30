@@ -7,7 +7,7 @@ Optional: --boards ../ulmk_boards --apps ../ulmk_apps --amp ../ulmk_assymetric
           --drivers ../ulmk_userspace_drivers
 For a native CMake build with CMAKE_EXPORT_COMPILE_COMMANDS=ON, also use
 --native-build DIR to inspect enabled components, compile commands and link map.
-Use --drivers-build DIR for a build with the portable PWM and I2C servers.
+Use --drivers-build DIR to check every supported class and hardware backend.
 
 Inspect direct dependencies in all conditional branches, without expanding
 macros or requiring generated headers. This is not a transitive call graph.
@@ -63,12 +63,45 @@ DM = re.compile(
 COMPONENT = "ulmk_userspace_drivers"
 RETIRED_COMPONENT = re.compile(r"\bulmk_device_(?:manager|classes)\b")
 START_TYPES = {"ulmk_device_desc", "ulmk_device_binding", "ulmk_device_start_t"}
-SERVER_PROTOCOL = {"ulmk_dev_ops", "ulmk_dev_serve", "ULMK_CAN_LOOPBACK",
-                   "ulmk_can_decode_filter"}
+SERVER_PROTOCOL = {"ulmk_dev_ops", "ulmk_dev_serve", "ULMK_DEV_REQ_OPEN",
+                   "ULMK_DEVICE_CUSTOM", "ULMK_DEV_CLASS_NONE"}
 DRIVER_API = re.compile(r"ulmk/(?:driver|screen|input|gpio|adc|can|pwm|uart|i2c|spi"
                         r"|spi_backend)\.h")
-SHARED_ROOTS = {"common", "portable", "classes"}
+SHARED_ROOTS = {"common", "portable", "classes", "services"}
 BUILD_FILES = {"CMakeLists.txt", "Makefile"}
+CLASSES = {"adc", "can", "gpio", "i2c", "input", "pwm", "screen", "spi", "uart"}
+PORT_CLASS = {"asclin": "uart", "button": "input", "display": "screen", "touch": "input"}
+PORTS = {
+    "tc275_lite": ("adc", "asclin", "button", "can", "gpio", "i2c", "pwm"),
+    "witte_linum": ("adc", "can", "display", "gpio", "i2c", "pwm", "touch", "uart"),
+}
+SERVICES = {"tc275_lite": ("pinmux",), "witte_linum": ("pinmux", "dma")}
+CUSTOM = {"tc275_lite": (), "witte_linum": ("qspi",)}
+INTERNAL = {"pinmux", "dma", "gpsr"}
+
+
+def class_name(name):
+    return PORT_CLASS.get(name, name)
+
+
+def binding_symbol(driver, role, word, words):
+    """Allow class types and typed shims, never registry policy in a backend."""
+    if word in START_TYPES or (role == "server" and word in SERVER_PROTOCOL):
+        return True
+    if not driver:
+        return False
+    name = class_name(driver.name)
+    if name not in CLASSES:
+        return False
+    prefix = f"ulmk_{name}_"
+    if word.startswith(prefix) and word.endswith("_t"):
+        return True
+    if word.startswith(prefix.upper()):
+        return True
+    if role == "client" and any(token.startswith(prefix) for token in words):
+        return word.startswith(prefix) or word in {
+            "ulmk_dev_t", "ULMK_DEV_F_PURE", f"ULMK_DEV_CLASS_{name.upper()}"}
+    return False
 
 
 def native_scope(repo, path):
@@ -107,12 +140,12 @@ def private_import(path, header, headers):
             target = owner.parent.parent / target
     if (target and target.parts[0] in SHARED_ROOTS and
             dependency.name.startswith("_") and len(dependency.parts) > 1):
-        return not owner or owner.name != target.name
+        return not owner or class_name(owner.name) != target.name
     if target and ({"src", "private"} & set(dependency.parts)):
         return owner != target
     if dependency.name in owners:
         if len(dependency.parts) == 2 and dependency.name.startswith("_"):
-            return not owner or dependency.parts[0] != owner.name
+            return not owner or dependency.parts[0] != class_name(owner.name)
         if owner and owner.parts[0] in SHARED_ROOTS:
             return all(other.name != owner.name for other in owners[dependency.name])
         if not owner:
@@ -278,14 +311,18 @@ def inspect(repo, path, source, headers, report):
         report(1, "native-dm", match[0])
     if path.name in BUILD_FILES or path.suffix in {".cmake", ".mk"}:
         discovery = ((repo == "ulmk" and path == Path("CMakeLists.txt")) or
-                     (repo == "boards" and path == Path("common/drivers.cmake")))
+                     (repo == "boards" and path in {Path("common/drivers.cmake"),
+                                                   Path("tc275_lite/drivers/gpsr/gpsr.cmake")}))
         inspect_build(source, report, native, discovery)
         return set()
     items = list(tokens(source, report if layer == "kernel" else None))
     words = [word for _, word in items] + [""] * 6
     driver = driver_root(path)
-    binding = repo == "boards" and (driver or path == Path("common/start.c") or
-                                    path.name == "board_services.c")
+    consumer = ((repo == "apps" and layer != "tests") or
+                (repo == "boards" and "components" in path.parts))
+    port = (repo == "boards" and driver and "drivers" in path.parts and
+            class_name(driver.name) in CLASSES | INTERNAL | {"qspi"})
+    binding = repo == "boards" and (driver or path.name == "board_services.c")
     role = None
     if "client" in path.stem.split("_"):
         role = "client"
@@ -312,6 +349,9 @@ def inspect(repo, path, source, headers, report):
                 header = header[1:-1]
             else:
                 continue
+            if (consumer and "/" not in header and
+                    class_name(Path(header).stem) in CLASSES):
+                report(line, "native-client", header)
             if native and not binding and DRIVER_API.fullmatch(header):
                 report(line, "native-dm", header)
             if (forbidden_include(path, header, headers) or
@@ -321,8 +361,7 @@ def inspect(repo, path, source, headers, report):
                   and private_import(path, header, headers)):
                 report(line, "driver-private", header)
         if (native and (DM.fullmatch(word) or word.startswith('"/dev/')) and
-                not (binding and word in START_TYPES) and
-                not (binding and role == "server" and word in SERVER_PROTOCOL)):
+                not (binding and binding_symbol(driver, role, word, words))):
             report(line, "native-dm", word)
         if native and word.startswith('"') and words[i - 1] == "include" and DM.search(word):
             report(line, "native-dm", word)
@@ -333,8 +372,10 @@ def inspect(repo, path, source, headers, report):
             report(line, f"{role}-mmio", word)
         if role and VENDOR.fullmatch(word):
             report(line, f"{role}-hal", word)
-        if (driver and role in {"client", "server"} and word == "words" and
-                (repo != "drivers" or driver in headers["codecs"]) and
+        if port and word in {"ulmk_ep_recv", "ulmk_ep_recv_or_notif", "ulmk_ep_reply_recv"}:
+            report(line, "private-server", "the shared server owns the receive loop")
+        if (((port and driver.name != "qspi") or (driver and role in {"client", "server"}))
+                and word == "words" and
                 words[i - 1] in {".", "->"} and next_word in {"[", "="}):
             report(line, "ipc-layout", "move wire fields to the private codec")
         symbol = weak_symbol(words, i, assembly)
@@ -362,7 +403,6 @@ def check(root, repo, paths, owners):
     headers = {layer: {p for p in paths if p.parts[0] == layer and p.suffix == ".h"}
                for layer in ("kernel", "arch")}
     headers["private"] = owners
-    headers["codecs"] = {p.parent for p in paths if p.name == "_protocol.h"}
     headers["local"] = {p for p in paths if p.suffix == ".h" and not driver_root(p)}
     counts = Counter()
     interface = set()
@@ -396,7 +436,71 @@ def check(root, repo, paths, owners):
     return counts["errors"]
 
 
-def check_commands(path, source, board, drivers):
+def check_classes(root):
+    """Require a shared wire contract and a real server in each class test."""
+    errors = 0
+    for name in sorted(CLASSES | {d.name for d in root.glob("classes/*") if d.is_dir()}):
+        folder = root / "classes" / name
+        test = root / "tests/conformance" / name
+        backend = (root / "include/ulmk/spi_backend.h" if name == "spi"
+                   else folder / "_hardware.h")
+        required = [backend, folder / "_protocol.h", folder / "client.c", folder / "server.c",
+                    root / "include/ulmk" / (name + ".h"), test / "Makefile"]
+        missing = [str(p.relative_to(root)) for p in required if not p.is_file() or not p.stat().st_size]
+        if missing:
+            print(f"{name}: error [class-contract] missing {', '.join(missing)}", file=sys.stderr)
+            errors += 1
+            continue
+        for unit in ("client", "server"):
+            path = folder / (unit + ".c")
+            words = {token for _, token in tokens(path.read_text())}
+            ipc = ({"ulmk_ep_call"} if unit == "client" else
+                   {"ulmk_ep_recv", "ulmk_ep_recv_or_notif"})
+            if not words.intersection(ipc) or not words.intersection({'"_protocol.h"', '_protocol'}):
+                print(f"{path}: error [class-contract] missing IPC or codec", file=sys.stderr)
+                errors += 1
+        suite = re.sub(r"#.*", "", (test / "Makefile").read_text())
+        for var in re.findall(rf"^(\w+)\s*:?=\s*\S*/classes/{name}\s*$", suite, re.M):
+            suite = suite.replace(f"$({var})/", name + "/")
+        includes = [header for p in test.glob("*.c") for header in
+                    re.findall(r'^\s*#include\s*[<"]([^">]+)[">]', p.read_text(), re.M)]
+        for unit in ("client.c", "server.c"):
+            if f"{name}/{unit}" not in suite and f"{name}/{unit}" not in includes:
+                print(f"{test}: error [class-test] missing common {unit}", file=sys.stderr)
+                errors += 1
+    for name in sorted(INTERNAL):
+        folder = root / "services" / name
+        for unit, ipc in (("client.c", {"ulmk_ep_call", "ulmk_ep_call_timeout"}),
+                          ("server.c", {"ulmk_ep_recv", "ulmk_ep_recv_or_notif"})):
+            path = folder / unit
+            words = {word for _, word in tokens(path.read_text())} if path.is_file() else set()
+            if not words.intersection(ipc) or not (folder / "_protocol.h").is_file():
+                print(f"{path}: error [service-contract] missing IPC or codec", file=sys.stderr)
+                errors += 1
+    return errors
+
+
+def check_ports(root):
+    """A new BSP or driver must enter the build matrix before it can pass."""
+    errors = 0
+    for manifest in root.glob("*/board.cmake"):
+        board = manifest.parent
+        if board.name not in PORTS:
+            print(f"{board}: error [driver-inventory] unlisted board", file=sys.stderr)
+            errors += 1
+            continue
+        expected = set(PORTS[board.name] + SERVICES[board.name] + CUSTOM[board.name])
+        if board.name == "tc275_lite":
+            expected.add("gpsr")  # Only linked into AMP images.
+        found = {p.parent.name for p in board.glob("drivers/*/src") if p.is_dir()}
+        for name in sorted(expected ^ found):
+            kind = "missing" if name in expected else "unlisted"
+            print(f"{board}: error [driver-inventory] {kind} {name}", file=sys.stderr)
+            errors += 1
+    return errors
+
+
+def check_commands(path, source, board, drivers, board_name=None):
     try:
         commands = json.loads(source)
         units = {Path(item["file"]) for item in commands}
@@ -405,35 +509,45 @@ def check_commands(path, source, board, drivers):
     if not units:
         print(f"{path}: empty or invalid compilation database", file=sys.stderr)
         return 1
+    if board and board.name != "board":
+        board_name = board.name
     errors = 0
     for item in commands:
         file = Path(item["file"])
         command = item.get("command") or " ".join(item.get("arguments", []))
         if board and str(board / "deps") + "/" in command:
             if (not file.is_relative_to(board) or file.name == "client.c" or
-                    (board.name == "witte_linum" and file.name == "server.c")):
+                    (board_name == "witte_linum" and file.name == "server.c")):
                 print(f"{file}: error [vendor-private] unexpected board SDK path",
                       file=sys.stderr)
                 errors += 1
         for driver in re.findall(r"(?:-I|-isystem)\s*\"?(?:[^\s\"]*/)?"
                                  r"drivers/([\w-]+)/(?:src|private)(?=/|\s|\"|$)", command):
             if (f"/drivers/{driver}/" not in str(file) and
-                    f"/{COMPONENT}/classes/{driver}/" not in str(file)):
+                    f"/{COMPONENT}/classes/{class_name(driver)}/" not in str(file) and
+                    f"/{COMPONENT}/services/{driver}/" not in str(file)):
                 print(f"{file}: error [driver-private] {driver} include path", file=sys.stderr)
                 errors += 1
-    if drivers and board and board.name in {"tc275_lite", "witte_linum"}:
-        for pilot in ("pwm", "i2c"):
-            for unit in (board.parent.parent / COMPONENT / "classes" / pilot / "server.c",
-                         board / "drivers" / pilot / "src/hardware.c"):
-                if unit not in units:
-                    print(f"{path}: missing pilot source: {unit}", file=sys.stderr)
-                    errors += 1
+    if drivers:
+        if not board or board_name not in PORTS:
+            print(f"{path}: unknown board for driver audit: {board}", file=sys.stderr)
+            return errors + 1
+        component = board.parent.parent / COMPONENT
+        expected = {component / group / name / unit
+                    for group, names in (("classes", CLASSES), ("services", SERVICES[board_name]))
+                    for name in names for unit in ("client.c", "server.c")}
+        ports = PORTS[board_name] + SERVICES[board_name] + CUSTOM[board_name]
+        expected.update(board / "drivers" / port / "src/hardware.c" for port in ports)
+        for unit in sorted(expected - units):
+            print(f"{path}: missing driver source: {unit}", file=sys.stderr)
+            errors += 1
     return errors
 
 
 def check_build(root, drivers=False):
     errors = 0
     board = None
+    board_name = None
     for name in ("CMakeCache.txt", "compile_commands.json", "ulmk.map"):
         path = root / name
         if not path.is_file() or not path.stat().st_size:
@@ -442,10 +556,12 @@ def check_build(root, drivers=False):
             continue
         source = path.read_text()
         if name == "compile_commands.json":
-            errors += check_commands(path, source, board, drivers)
+            errors += check_commands(path, source, board, drivers, board_name)
         for line, text in enumerate(source.splitlines(), 1):
             if name == "CMakeCache.txt" and text.startswith("ULMK_CHIP_DIR:"):
                 board = Path(text.partition("=")[2])
+            if name == "CMakeCache.txt" and text.startswith("ULMK_BOARD_NAME:"):
+                board_name = text.partition("=")[2]
             # CMake always records disabled and discoverable components too.
             if name == "CMakeCache.txt" and not re.match(
                     r"ULMK_COMP_\w+_ENABLED:\w+=(?:1|ON|YES|TRUE)$", text, re.I):
@@ -483,6 +599,10 @@ if __name__ == "__main__":
                 if "src" in path.parts or "private" in path.parts or path.name.startswith("_"):
                     owners[path.name].add(owner)
     errors = sum(check(root, repo, trees[repo], owners) for repo, root in roots.items())
+    if args.boards:
+        errors += check_ports(args.boards)
+    if args.drivers:
+        errors += check_classes(args.drivers)
     errors += sum(check_build(root) for root in args.native_build)
     errors += sum(check_build(root, drivers=True) for root in args.drivers_build)
     sys.exit(int(errors != 0))

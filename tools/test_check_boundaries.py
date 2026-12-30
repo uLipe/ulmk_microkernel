@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise the CLI on tiny standalone trees without generated headers or git."""
 
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -149,7 +150,7 @@ class Boundaries(unittest.TestCase):
         self.write("../b/kit/board_services.c", '#include "drivers/pwm/src/_protocol.h"')
         self.write("../b/kit/amp/_protocol.h", "")
         self.write("../b/kit/amp/src/peer.c", '#include "../_protocol.h"')
-        self.write("../b/kit/board.cmake", """
+        self.write("../b/kit/setup.cmake", """
             set(ULMK_BOARD_SOURCES drivers/pwm/src/server.c)
             list(APPEND ULMK_BOARD_INCLUDES "${kit}/drivers/pwm/src")
         """)
@@ -246,7 +247,7 @@ class Boundaries(unittest.TestCase):
             const char *msg = "ulmk_open not used";
             #include "board_internal.h"
         """)
-        self.write("../b/kit/board.cmake", """
+        self.write("../b/kit/setup.cmake", """
             # ulmk_device_classes
             #[[ old
               set(ULMK_COMP_ulmk_device_manager_ENABLED ON)
@@ -263,7 +264,7 @@ class Boundaries(unittest.TestCase):
             "../b/kit/drivers/pwm/src/hardware.c": 'ulmk_device_open("/dev/pwm", &pwm);',
             "../b/kit/drivers/gpio/src/server.c": 'const char *path = "/dev/gpio0";',
             "../b/kit/drivers/pwm_dm/src/server.c": "int dummy;",
-            "../b/kit/board.cmake": "set(ULMK_COMP_ulmk_userspace_drivers_ENABLED ON)",
+            "../b/kit/setup.cmake": "set(ULMK_COMP_ulmk_userspace_drivers_ENABLED ON)",
             "../b/kit/deps/driver.cmake": "if(EXISTS ${ROOT}/ulmk_device_classes/include)",
             "../b/kit/drivers/pwm/CMakeLists.txt": requires,
             "../a/display_hello/CMakeLists.txt": "REQUIRES ulmk_device_manager",
@@ -282,7 +283,7 @@ class Boundaries(unittest.TestCase):
         self.write("../d/classes/pwm/server.c", '#include "_protocol.h"')
         self.write("../b/kit/drivers/pwm/src/server.c", "#include <pwm/_protocol.h>")
         args = ("--boards", "../b", "--drivers", "../d")
-        self.check(0, *args)
+        self.assertIn("[class-contract]", self.check(1, *args))
         self.write("../b/kit/components/demo/root.c", '#include "pwm/_protocol.h"')
         self.write("../b/kit/components/demo/CMakeLists.txt",
                    "include_directories(drivers/pwm/src)")
@@ -292,6 +293,54 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(out.count("[driver-private]"), 3)
         self.assertIn("[client-mmio]", out)
         self.assertIn("[ipc-layout]", out)
+
+    def test_port_cannot_reimplement_a_class_or_leak_legacy_client(self):
+        for port, name in (("touch", "input"), ("asclin", "uart"), ("display", "screen"),
+                           ("button", "input")):
+            self.write(f"../d/classes/{name}/_hardware.h", "int init(void);")
+            self.write(f"../b/kit/drivers/{port}/src/start.c",
+                       f"#include <{name}/_hardware.h>\nulmk_ep_recv(ep, &msg, &sender);")
+        self.write("../b/kit/drivers/dma/src/server.c", "ulmk_ep_recv(ep, &msg, &sender);")
+        self.write("../b/kit/drivers/qspi/src/server.c", "ulmk_ep_recv(ep, &msg, &sender);")
+        self.write("../a/demo/src/root.c", "#include <display.h>")
+        out = self.check(1, "--boards", "../b", "--drivers", "../d", "--apps", "../a")
+        self.assertNotIn("[driver-private]", out)
+        self.assertEqual(out.count("[private-server]"), 6)
+        self.assertIn("[native-client] display.h", out)
+
+    def test_unlisted_ports_and_missing_drivers_are_visible(self):
+        self.write("../b/kit/board.cmake", "set(UL_BOARD_ARCH arm)")
+        self.write("../b/tc275_lite/board.cmake", "set(UL_BOARD_ARCH tricore)")
+        self.write("../b/tc275_lite/drivers/foo/src/hardware.c", "int foo(void);")
+        out = self.check(1, "--boards", "../b")
+        self.assertIn("[driver-inventory] unlisted board", out)
+        self.assertIn("[driver-inventory] unlisted foo", out)
+        self.assertIn("[driver-inventory] missing button", out)
+
+    def test_class_requires_common_server_in_conformance(self):
+        for name in "adc can gpio i2c input pwm screen spi uart".split():
+            base = f"../d/classes/{name}"
+            self.write(f"../d/include/ulmk/{name}.h", "int api(void);")
+            self.write(f"{base}/_hardware.h", "int start(void);")
+            self.write(f"{base}/_protocol.h", "#define REQUEST 1")
+            self.write(f"{base}/client.c", '#include "_protocol.h"\nulmk_ep_call(ep, &msg);')
+            self.write(f"{base}/server.c", '#include "_protocol.h"\nulmk_ep_recv(ep, &msg, &tid);')
+            self.write(f"../d/tests/conformance/{name}/Makefile",
+                       f"SOURCES = {name}/client.c {name}/server.c")
+        for name in ("gpsr", "dma", "pinmux"):
+            base = f"../d/services/{name}"
+            self.write(f"{base}/_protocol.h", "#define REQUEST 1")
+            self.write(f"{base}/client.c", 'ulmk_ep_call(ep, &msg);')
+            self.write(f"{base}/server.c", 'ulmk_ep_recv(ep, &msg, &tid);')
+        self.write("../d/include/ulmk/spi_backend.h", "int start(void);")
+        self.check(0, "--drivers", "../d")
+        self.write("../d/tests/conformance/screen/Makefile", "SOURCES = screen/client.c # screen/server.c")
+        self.write("../d/classes/gpio/server.c", "/* ulmk_ep_recv() */")
+        self.write("../d/services/dma/server.c", "/* ulmk_ep_recv() */")
+        out = self.check(1, "--drivers", "../d")
+        self.assertIn("[class-test]", out)
+        self.assertIn("[class-contract]", out)
+        self.assertIn("[service-contract]", out)
 
     def test_native_build_checks_realized_dependencies(self):
         self.write("build/CMakeCache.txt", "_ULMK_ALL_COMPONENTS:INTERNAL=ulmk_userspace_drivers\n"
@@ -308,16 +357,18 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(out.count("[native-dm]"), 3)
         self.assertEqual(out.count("missing native build artifact"), 3)
 
-    def test_drivers_build_requires_both_backends_and_per_source_includes(self):
+    def test_drivers_build_requires_all_backends_and_per_source_includes(self):
         self.write("build/CMakeCache.txt", "ULMK_CHIP_DIR:PATH=/b/witte_linum\n")
         self.write("build/ulmk.map", "LOAD libulmk_comp_ulmk_userspace_drivers.a\n")
-        commands = """[
-            {"file":"/ulmk_userspace_drivers/classes/i2c/server.c",
-             "command":"cc -I/b/witte_linum/drivers/i2c/src"},
-            {"file":"/ulmk_userspace_drivers/classes/pwm/server.c"},
-            {"file":"/b/witte_linum/drivers/i2c/src/hardware.c"},
-            {"file":"/b/witte_linum/drivers/pwm/src/hardware.c"}
-        ]"""
+        units = [{"file": f"/ulmk_userspace_drivers/classes/{name}/{unit}.c"}
+                 for name in "i2c pwm uart can screen input gpio adc spi".split()
+                 for unit in ("server", "client")]
+        units[0]["command"] = "cc -I/b/witte_linum/drivers/i2c/src"
+        units += [{"file": f"/ulmk_userspace_drivers/services/{name}/{unit}.c"}
+                  for name in ("pinmux", "dma") for unit in ("server", "client")]
+        units += [{"file": f"/b/witte_linum/drivers/{port}/src/hardware.c"}
+                  for port in "i2c pwm adc can uart gpio display touch dma pinmux qspi".split()]
+        commands = json.dumps(units)
         self.write("build/compile_commands.json", commands)
         self.check(0, "--drivers-build", "build")
         exposed = commands.replace("cc -I", "cc -I/b/witte_linum/deps/cmsis_core -I")
@@ -327,7 +378,11 @@ class Boundaries(unittest.TestCase):
                    .replace("classes/i2c/server.c", "app/client.c"))
         out = self.check(1, "--drivers-build", "build")
         self.assertIn("[driver-private] i2c", out)
-        self.assertEqual(out.count("missing pilot source"), 2)
+        self.assertEqual(out.count("missing driver source"), 2)
+        self.write("build/CMakeCache.txt",
+                   "ULMK_CHIP_DIR:PATH=/board\nULMK_BOARD_NAME:STRING=witte_linum\n")
+        self.write("build/compile_commands.json", commands.replace("/b/witte_linum", "/board"))
+        self.check(0, "--drivers-build", "build")
         self.write("build/compile_commands.json", "[]")
         self.assertIn("invalid compilation database", self.check(1, "--native-build", "build"))
 
