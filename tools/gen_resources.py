@@ -73,14 +73,18 @@ def region(tree, node, name):
 def walk(tree, parent, reserved, *, is_reserved=False):
     for node in children(tree, parent):
         status = prop(tree, node, "status")
-        if status is not None and status.as_str() != "okay":
-            continue
+        enabled = status is None or status.as_str() == "okay"
         if parent == 0 and tree.get_name(node) == "reserved-memory":
-            yield from walk(tree, node, reserved, is_reserved=True)
+            if enabled:
+                yield from walk(tree, node, reserved, is_reserved=True)
             continue
         name = prop(tree, node, "ulmk,name")
         index = prop(tree, node, "ulmk,id")
         kind = prop(tree, node, "ulmk,kind")
+        # A disabled peripheral keeps its own explicit MMIO export only.
+        if not enabled and (status != b"disabled\0" or is_reserved or
+                            name is None or index is None or kind != b"mmio\0"):
+            continue
         probe = prop(tree, node, "ulmk,requires-probe")
         if is_reserved:
             reserved.append(region(tree, node, tree.get_name(node)))
@@ -103,7 +107,8 @@ def walk(tree, parent, reserved, *, is_reserved=False):
             yield item
         elif index is not None or kind is not None:
             raise ValueError(f"{tree.get_name(node)}: missing ulmk,name")
-        yield from walk(tree, node, reserved)
+        if enabled:
+            yield from walk(tree, node, reserved)
 
 
 def catalog(tree):

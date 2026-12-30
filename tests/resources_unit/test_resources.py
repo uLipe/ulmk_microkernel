@@ -35,13 +35,70 @@ TREE = """
 
 
 class ResourceTest(unittest.TestCase):
-    def compile(self, nodes, tree=TREE):
+    def outputs(self, nodes, tree=TREE):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
             src = out / "board.dts"
             src.write_text(tree % nodes)
             generate(src, out)
-            return (out / "ulmk/resources.h").read_text()
+            return {file: (out / file).read_text()
+                    for file in ("ulmk/resources.h", "resources.c", "resources.ld")}
+
+    def compile(self, nodes, tree=TREE):
+        return self.outputs(nodes, tree)["ulmk/resources.h"]
+
+    def test_disabled_mmio_preserves_export_and_probe(self):
+        node = """
+            can@40001000 {
+                status = "%s"; reg = <0x40001000 0x400>;
+                ulmk,name = "CAN"; ulmk,id = <42>; ulmk,kind = "mmio";
+                ulmk,requires-probe;
+            };
+        """
+        active = self.outputs(node % "okay")
+        self.assertIn("ULMK_RESOURCE_ID_CAN 42u", active["ulmk/resources.h"])
+        self.assertIn("ULMK_RESOURCE_PROBE_MASK 0x0000040000000000ULL",
+                      active["ulmk/resources.h"])
+        self.assertEqual(self.outputs(node % "disabled"), active)
+        for status in ("reserved", "fail", "fail-test"):
+            with self.subTest(status=status):
+                self.assertNotIn("ULMK_DT_CAN", self.compile(node % status))
+
+    def test_disabled_mmio_never_enables_children_or_reservations(self):
+        tree = TREE.replace('scratch { status = "disabled"; };', """
+            scratch@40001000 {
+                status = "disabled"; reg = <0x40001000 0x100>;
+                ulmk,name = "SCRATCH"; ulmk,id = <5>; ulmk,kind = "mmio";
+            };
+        """)
+        header = self.compile("""
+            bus@40001000 {
+                status = "disabled"; reg = <0x40001000 0x100>;
+                ulmk,name = "BUS"; ulmk,id = <4>; ulmk,kind = "mmio";
+                #address-cells = <1>; #size-cells = <1>; ranges;
+                port@40002000 {
+                    reg = <0x40002000 0x100>;
+                    ulmk,name = "PORT"; ulmk,id = <6>; ulmk,kind = "mmio";
+                };
+            };
+            ram@6000 {
+                status = "disabled"; reg = <0x6000 0x100>;
+                ulmk,name = "RAM"; ulmk,id = <7>; ulmk,kind = "ram";
+            };
+            other { status = "disabled"; ulmk,name = "OTHER"; };
+        """, tree)
+        self.assertIn("ULMK_RESOURCE_ID_BUS 4u", header)
+        for name in ("SCRATCH", "PORT", "RAM", "OTHER"):
+            self.assertNotIn(f"ULMK_DT_{name}_", header)
+
+    def test_disabled_mmio_still_checked(self):
+        with self.assertRaisesRegex(ValueError, "duplicate resource ID"):
+            self.compile("""
+                spi@40001000 {
+                    status = "disabled"; reg = <0x40001000 0x100>;
+                    ulmk,name = "SPI"; ulmk,id = <63>; ulmk,kind = "mmio";
+                };
+            """)
 
     def test_sparse_mask(self):
         header = self.compile("""
