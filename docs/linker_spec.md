@@ -114,8 +114,12 @@ Without `dts/board.dts`, `memory.ld` must also supply the `MEMORY` block.
 For contrast, the external TC275 Lite BSP enables `HAVE_BMHD` and supplies
 `bmhd.ld.in`. Its 32-byte BMHD has runtime address `0xA0000000` in
 `KERNEL_FLASH` and load address `0x80000000` via `KERNEL_FLASH_NC`. It pins
-`.startup` at `0xA0000020` to match the header's start address. These are
-board-specific choices, not defaults for every TriCore chip.
+`.startup` at `0xA0000020` and asserts that its load address immediately
+follows BMHD at `0x80000020`. An orphan section must not displace the
+instructions in flash. `EXTERN(_ulmk_bmhd)` extracts the header from the
+SDK archive; `KEEP` alone cannot do this. The kit selects
+`ULMK_BOARD_HAS_EARLY_WDT` so the SDK contains only its real watchdog hook.
+These are board-specific choices, not defaults for every TriCore chip.
 
 ## 3. Follow the generated script
 

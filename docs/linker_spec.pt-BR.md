@@ -120,8 +120,12 @@ o bloco `MEMORY`.
 Em contraste, o BSP externo do TC275 Lite habilita `HAVE_BMHD` e fornece
 `bmhd.ld.in`. Seu BMHD de 32 bytes tem endereço de execução `0xA0000000` em
 `KERNEL_FLASH` e endereço de carga `0x80000000` via `KERNEL_FLASH_NC`.
-O BSP fixa `.startup` em `0xA0000020` para coincidir com o endereço de
-partida do cabeçalho. São escolhas da placa, não padrões para todo TriCore.
+O BSP fixa `.startup` em `0xA0000020` e exige que a carga comece logo após
+o BMHD em `0x80000020`. Uma seção órfã não pode deslocar as instruções na
+flash. `EXTERN(_ulmk_bmhd)` extrai o cabeçalho da biblioteca do SDK; `KEEP`
+sozinho não faz isso. O kit seleciona `ULMK_BOARD_HAS_EARLY_WDT` para que o
+SDK contenha apenas a implementação real do watchdog. São escolhas da placa,
+não padrões para todo TriCore.
 
 ## 3. Acompanhe a montagem do script
 
