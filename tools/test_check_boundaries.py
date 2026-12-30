@@ -126,16 +126,191 @@ class Boundaries(unittest.TestCase):
             #include <stm32f429xx.h>
         """)
         self.write("drivers/can/src/server.c", '#include "IfxCan_reg.h"')
+        self.write("drivers/can/src/hardware.c", '#include "IfxCan_reg.h"')
         self.write("drivers/can/include/can.h", '#include "../src/can_internal.h"')
         self.write("include/ulmk/api.h", "#include <kernel/include/ulmk_sched.h>")
         self.write("include/private/local.h", '#include "other_internal.h"')
         out = self.check(1)
-        self.assertEqual(out.count("[include]"), 5)
-        self.assertNotIn("server.c", out)
+        self.assertEqual(out.count("[include]"), 6)
+        self.assertIn("server.c:1: error [include]", out)
+        self.assertNotIn("hardware.c", out)
         self.assertNotIn("local.h", out)
+
+    def test_driver_private_headers_across_boards_and_apps(self):
+        self.write("../b/kit/drivers/pwm/src/_protocol.h", "")
+        self.write("../b/kit/drivers/pwm/src/pwm_internal.h", "")
+        self.write("../b/kit/drivers/pwm/src/client.c", '#include "_protocol.h"')
+        self.write("../b/kit/drivers/gpio/src/server.c", """
+            #include <pwm.h>
+            #include "../../pwm/src/_protocol.h"
+            #include <pwm_internal.h>
+            #include "drivers/pwm/private/registers.h"
+        """)
+        self.write("../b/kit/board_services.c", '#include "drivers/pwm/src/_protocol.h"')
+        self.write("../b/kit/amp/_protocol.h", "")
+        self.write("../b/kit/amp/src/peer.c", '#include "../_protocol.h"')
+        self.write("../b/kit/board.cmake", """
+            set(ULMK_BOARD_SOURCES drivers/pwm/src/server.c)
+            list(APPEND ULMK_BOARD_INCLUDES "${kit}/drivers/pwm/src")
+        """)
+        self.write("../a/display_hello/src/main.c", '#include "_protocol.h"')
+        out = self.check(1, "--boards", "../b", "--apps", "../a")
+        self.assertEqual(out.count("[driver-private]"), 6, out)
+        self.assertNotIn("client.c", out)
+
+    def test_portable_driver_roles_and_shared_contracts(self):
+        self.write("../b/common/pwm/_hardware.h", "int pwm_hw_start(void);")
+        self.write("../b/common/pwm/_protocol.h", "msg->words[2] = duty;")
+        self.write("../b/common/drivers.cmake", """
+            set_property(SOURCE "${common}/pwm/server.c" APPEND PROPERTY INCLUDE_DIRECTORIES
+                "${ULMK_CHIP_DIR}/drivers/pwm/src")
+        """)
+        self.write("../b/kit/drivers/pwm/src/pwm_internal.h", "")
+        self.write("../b/common/pwm/server.c", """
+            #include "_hardware.h"
+            #include "_protocol.h"
+            #include "pwm_internal.h"
+            return pwm_hw_start();
+        """)
+        self.write("../b/kit/drivers/pwm/src/hardware.c", """
+            #include "../../../../common/pwm/_hardware.h"
+            #include <stm32h7xx_ll_tim.h>
+            LL_TIM_EnableCounter(TIM1);
+            TIM1->CR1 = 1;
+        """)
+        self.check(0, "--boards", "../b")
+        self.write("../b/common/pwm/server.c", """
+            #include "board_ll.h"
+            LL_TIM_EnableCounter(TIM1);
+            *(volatile uint32_t *)((uintptr_t)TIM_BASE + 4) = 0;
+            REG_WRITE(addr, msg->words[2]);
+        """)
+        self.write("../b/common/pwm/_hardware.h", "void setup(GPIO_TypeDef *port);")
+        self.write("../b/kit/drivers/pwm/include/pwm.h", "int pwm(Ifx_GTM *gtm);")
+        self.write("../b/kit/drivers/pwm/src/client.c", """
+            HAL_GPIO_WritePin(port, pin, state);
+            IfxPort_setPinHigh(port, pin);
+            msg.words[1] = 1;
+        """)
+        out = self.check(1, "--boards", "../b")
+        for error in ("[include] board_ll.h", "[server-hal] LL_TIM_EnableCounter",
+                      "[contract-hal] GPIO_TypeDef", "[api-hal] Ifx_GTM",
+                      "[client-hal] HAL_GPIO_WritePin", "[client-hal] IfxPort_setPinHigh"):
+            self.assertIn(error, out)
+        self.assertEqual(out.count("[server-mmio]"), 2)
+        self.assertEqual(out.count("[ipc-layout]"), 2)
+
+    def test_no_inline_wire_layout_even_for_formerly_exempt_clients(self):
+        client = "../b/witte_linum/drivers/qspi/src/client.c"
+        original = """
+            ulmk_msg_t msg = { .words = { value, (uint32_t)len } };
+            status = msg.words[1];
+            if (!msg.words[0]) read_bytes(&msg.words[2]);
+            return msg.words[0];
+        """
+        self.write(client, original)
+        self.assertEqual(5, self.check(1, "--boards", "../b").count("[ipc-layout]"))
+        self.write(client, "return qspi_result(&msg, data, len, sr, cr);")
+        self.write("../b/witte_linum/drivers/qspi/src/qspi_internal.h", original)
+        self.check(0, "--boards", "../b")
+        self.write(client, original + " HAL_Unsafe();")
+        self.write("../b/other/drivers/qspi/src/client.c", original)
+        out = self.check(1, "--boards", "../b")
+        self.assertIn("[client-hal]", out)
+        self.assertIn("boards/other/drivers/qspi/src/client.c:2: error [ipc-layout]", out)
+
+    def test_dm_is_allowed_only_outside_the_native_paths(self):
+        dm = '#include <ulmk_device.h>\nulmk_open("/dev/echo0", &dev);'
+        self.write("components/ulmk_device_manager/src/client.c", dm)
+        self.write("components/ulmk_device_manager/CMakeLists.txt", "NAME ulmk_device_manager")
+        self.write("tests/sdk_suite/device_manager/root.c", dm)
+        self.write("../a/ulmk_device_classes/include/ulmk_device_display.h", dm)
+        self.write("../a/silicon/silicon_device_manager/src/root_thread.c", dm)
+        self.write("../a/silicon/silicon_device_manager/CMakeLists.txt", "REQUIRES ulmk_device_manager")
+        self.write("../a/tests/standalone.c", dm)
+        self.write("../b/kit/board_services.c", """
+            /* #include <ulmk_device.h> */
+            const char *msg = "ulmk_open not used";
+            #include "board_internal.h"
+        """)
+        self.write("../b/kit/board.cmake", """
+            # ulmk_device_classes
+            #[[ old
+              set(ULMK_COMP_ulmk_device_manager_ENABLED ON)
+            ]]
+        """)
+        self.check(0, "--boards", "../b", "--apps", "../a")
+        bad = {
+            "../b/kit/board_services.c": '#include "board_devices.h"',
+            "../b/kit/drivers/adc/src/client.c": "ulmk_dev_t dev;",
+            "../b/kit/drivers/pwm_dm/src/server.c": "int dummy;",
+            "../b/kit/board.cmake": "set(ULMK_COMP_ulmk_device_manager_ENABLED ON CACHE BOOL x FORCE)",
+            "../b/kit/deps/driver.cmake": "if(EXISTS ${ROOT}/ulmk_device_classes/include)",
+            "../b/kit/components/demo/CMakeLists.txt": "REQUIRES ulmk_device_manager",
+            "../b/kit/components/demo/root.c": 'const char *path = "/dev/gpio0";',
+            "../a/display_hello/CMakeLists.txt": "REQUIRES ulmk_device_classes",
+            "../a/display_touch/src/root_thread.c": "board_devices_register();",
+            "../a/lvgl_benchmark/src/port_disp.h": "#include <ulmk_device_display.h>",
+            "../a/tests/dirty.c": "ulmk_write(dev, data, len);",
+            "../a/tests/Makefile": "CPPFLAGS += -I../ulmk_device_classes/include",
+            "boards/x/board.cmake": "list(APPEND SOURCES board_devices.c)",
+        }
+        for path, source in bad.items():
+            self.write(path, source)
+        out = self.check(1, "--boards", "../b", "--apps", "../a")
+        for path in bad:
+            self.assertIn(f"{path.removeprefix('../b/').removeprefix('../a/')}:1: error [native-dm]",
+                          out)
+
+    def test_native_build_checks_realized_dependencies(self):
+        self.write("build/CMakeCache.txt", "_ULMK_ALL_COMPONENTS:INTERNAL=ulmk_device_manager\n"
+                   "ULMK_COMP_ulmk_device_manager_ENABLED:BOOL=OFF\n")
+        self.write("build/compile_commands.json", '[{"file":"pwm.c"}]')
+        self.write("build/ulmk.map", "LOAD pwm.c.o\n")
+        self.check(0, "--native-build", "build")
+        self.write("build/CMakeCache.txt", "ULMK_COMP_ulmk_device_manager_ENABLED:BOOL=ON\n")
+        self.write("build/compile_commands.json",
+                   '[{"file":"pwm.c","command":"cc -I/ulmk_device_classes/include"}]')
+        self.write("build/ulmk.map", "    0x80000000 ulmk_dev_serve\n")
+        out = self.check(1, "--native-build", "build", "--native-build", "absent")
+        self.assertEqual(out.count("[native-dm]"), 3)
+        self.assertEqual(out.count("missing native build artifact"), 3)
+
+    def test_native_pilots_require_both_backends_and_per_source_includes(self):
+        self.write("build/CMakeCache.txt", "ULMK_CHIP_DIR:PATH=/b/witte_linum\n")
+        self.write("build/ulmk.map", "LOAD pwm.c.o\n")
+        commands = """[
+            {"file":"/b/common/i2c/server.c","command":"cc -I/b/witte_linum/drivers/i2c/src"},
+            {"file":"/b/common/pwm/server.c"},
+            {"file":"/b/witte_linum/drivers/i2c/src/hardware.c"},
+            {"file":"/b/witte_linum/drivers/pwm/src/hardware.c"}
+        ]"""
+        self.write("build/compile_commands.json", commands)
+        self.check(0, "--native-build", "build")
+        exposed = commands.replace("cc -I", "cc -I/b/witte_linum/deps/cmsis_core -I")
+        self.write("build/compile_commands.json", exposed)
+        self.assertIn("[vendor-private]", self.check(1, "--native-build", "build"))
+        self.write("build/compile_commands.json", commands.replace("pwm/src/hardware.c", "foo.c")
+                   .replace("common/i2c/server.c", "app/client.c"))
+        out = self.check(1, "--native-build", "build")
+        self.assertIn("[driver-private] i2c", out)
+        self.assertEqual(out.count("missing pilot source"), 2)
+        self.write("build/compile_commands.json", "[]")
+        self.assertIn("invalid compilation database", self.check(1, "--native-build", "build"))
+
+    def test_no_vendor_weak_macros_or_resurrected_board_fallback(self):
+        self.write("../b/tc275_lite/board_printk_stub.c",
+                   "__attribute__((weak, noreturn)) void ulmk_sim_exit(int code);")
+        self.write("../b/kit/board.c", '__weak void f(void);\n__WEAK int g;\n_Pragma("weak h")')
+        self.write("../b/kit/deps/vendor/hook.c", "__WEAK int h;")
+        out = self.check(1, "--boards", "../b")
+        self.assertEqual(out.count("[weak]"), 4)
+        self.assertIn("[weak] ulmk_sim_exit", out)
 
     def test_missing_explicit_checkout_is_not_silently_skipped(self):
         self.assertIn("missing boards directory", self.check(2, "--boards", "../absent"))
+        self.write("../empty/README.md", "")
+        self.assertIn("empty apps checkout", self.check(2, "--apps", "../empty"))
 
     def test_optional_amp_tree_checks_production_clients(self):
         self.write("../transport/host/client.c", "mmio_write32(addr, 1);")

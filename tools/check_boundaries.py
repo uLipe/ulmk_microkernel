@@ -4,16 +4,19 @@
 
 Run from the dev container: python3 tools/check_boundaries.py
 Optional: --boards ../ulmk_boards --apps ../ulmk_apps --amp ../ulmk_assymetric
+For a native CMake build with CMAKE_EXPORT_COMPILE_COMMANDS=ON, also use
+--native-build DIR to inspect enabled components, compile commands and link map.
 
 Inspect direct dependencies in all conditional branches, without expanding
 macros or requiring generated headers. This is not a transitive call graph.
 Long bodies, adjacent boolean arguments, port names in kernel comments and
 documentation drift are hints only. MMIO checks target register helpers, CMSIS access
-and volatile address casts in client files, not arbitrary pointer aliases.
+and volatile address casts, not arbitrary pointer aliases.
 """
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+import json
 import os
 from pathlib import Path
 import re
@@ -32,8 +35,6 @@ LEGACY_WEAK = {
         "boardless timer stub returns an invalid TID",
     ("ulmk", "stub/board_timer_stub.c", "board_timer_sleep_us"):
         "boardless timer stub has no hardware clock",
-    ("boards", "tc275_lite/board_printk_stub.c", "ulmk_sim_exit"):
-        "silicon trap for integration tests without a simulator",
 }
 
 TOKEN = re.compile(
@@ -44,11 +45,67 @@ CONCRETE = re.compile(
     r"(?:ULMK_(?:ARCH_|CONFIG_)?(?:ARM(?:V[78]M)?|RISCV|TRICORE|CSA)|"
     r"ULMK_ARCH_(?:NVIC|CSFR|CSR)|CSFR|NVIC)(?:_\w+)?")
 MMIO = re.compile(r"(?:mmio_(?:read|write)\w*|REG_(?:READ|WRITE|SET_BIT|CLR_BIT)|"
-                  r"read[bwl]|write[bwl]|MMIO(?:8|16|32|64)?|REG(?:8|16|32|64))")
+                  r"(?:READ|WRITE|MODIFY)_REG|read[bwl]|write[bwl]|"
+                  r"(?:MMIO|REG)(?:8|16|32|64)?|(?:rd|wr)(?:8|16|32|64))")
 REGISTER = re.compile(r"0[xX]\w+|[A-Z]\w*_(?:BASE|REG|ADDR|STATUS|CTRL|DATA|EN)\d*")
 PORT_TERM = re.compile(r"\b(?:TriCore|RISC-V|Cortex-M\w*|ARMv[78]\w*|PCXI|CSA|"
                        r"FCX|NVIC|GPSR|CLINT|MRET|RFE|PMP)\b", re.I)
-REGISTER_HEADER = re.compile(r"(?:Ifx\w+|stm32\w+|core_cm\d+|\w+_regs?)\.h")
+REGISTER_HEADER = re.compile(
+    r"(?:Ifx\w+|stm32\w+|core_cm\d+|cmsis\w*|illd\w*|board_ll|\w+_regs?)\.h", re.I)
+VENDOR = re.compile(
+    r"(?:Ifx\w+|IFX\w+|MODULE_\w+|STM32\w+|(?:LL|HAL)_\w+|\w+_TypeDef)")
+DM = re.compile(
+    r"\b(?:ulmk_(?:dev_\w+|device(?:_\w+)?|open|read|write|close|ioctl|"
+    r"(?:disp|input|gpio|adc|can|pwm)_\w+)|board_devices(?:_\w+)?|"
+    r"\w+_dm(?:_\w+)?|_?ulmk_board_has_dev_mgr)\b|ulmk_device_(?:manager|classes)", re.I)
+NATIVE_APPS = {"display_hello", "display_touch", "lvgl_benchmark"}
+BUILD_FILES = {"CMakeLists.txt", "Makefile"}
+
+
+def native_scope(repo, path):
+    if repo == "apps":
+        return (path.parts[0] in NATIVE_APPS or
+                str(path) in {"tests/dirty.c", "tests/panel.c", "tests/Makefile"})
+    if repo == "ulmk":
+        return path.parts[0] in {"boards", "drivers", "cmake", "CMakeLists.txt"}
+    return repo == "boards"
+
+
+def driver_root(path):
+    """Keep the board in the identity: two kits can both have an i2c driver."""
+    if len(path.parts) >= 3 and path.parts[0] in {"common", "portable"}:
+        return Path(*path.parts[:2])
+    if "drivers" in path.parts:
+        i = path.parts.index("drivers")
+        if len(path.parts) > i + 2 and path.parts[i + 1] != "common":
+            return Path(*path.parts[:i + 2])
+    return None
+
+
+def private_import(path, header, headers):
+    dependency = Path(os.path.normpath(header))
+    owner = driver_root(path)
+    resolved = Path(os.path.normpath(path.parent / header))
+    if resolved in headers["local"]:
+        return False
+    owners = headers["private"]
+    target = driver_root(resolved)
+    if dependency.parts[:1] == ("drivers",):
+        target = driver_root(dependency)
+        if target and owner:
+            target = owner.parent.parent / target
+    if (target and target.parts[0] == "common" and
+            dependency.name.startswith("_") and len(dependency.parts) > 1):
+        return not owner or owner.name != target.name
+    if target and ({"src", "private"} & set(dependency.parts)):
+        return owner != target
+    if dependency.name in owners:
+        if owner and owner.parts[0] == "common":
+            return all(other.name != owner.name for other in owners[dependency.name])
+        return not owner or not ({owner, Path("common", owner.name)} & owners[dependency.name])
+    if owner and dependency.name.endswith("_internal.h"):
+        return dependency.name != f"{owner.name}_internal.h"
+    return False
 
 
 def tokens(source, comment_report=None):
@@ -76,25 +133,34 @@ def tokens(source, comment_report=None):
         end = match.end()
 
 
-def sources(root):
+def sources(root, repo):
     for base, dirs, files in os.walk(root):
-        # Vendor code, generated output and test doubles are not production code.
+        relative = Path(base).relative_to(root)
+        # The BSP owns the CMake glue directly in deps/, not vendor subtrees.
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and
-                         d not in {"deps", "build", "tests", "tools", "vendor", "openocd"})
+                         d not in {"build", "tools", "vendor", "openocd"} and
+                         (d != "deps" or repo == "boards") and
+                         (d != "tests" or (repo == "apps" and relative == Path())))
+        if relative.name in {"deps", "tests"}:
+            dirs.clear()
         for name in sorted(files):
             path = Path(base, name)
-            if path.suffix in {".c", ".h", ".s", ".S"} and not path.is_symlink():
-                yield path.relative_to(root)
+            if path.is_symlink() or (relative.name == "tests" and
+                                     not native_scope(repo, relative / name)):
+                continue
+            if (path.suffix in {".c", ".h", ".s", ".S", ".cmake", ".mk"} or
+                    name in BUILD_FILES):
+                yield relative / name
 
 
 def forbidden_include(path, header, headers):
     layer = path.parts[0]
     if layer not in {"kernel", "arch"}:
         dependency = Path(os.path.normpath(header))
-        if "client" in path.stem.split("_") and REGISTER_HEADER.fullmatch(dependency.name):
-            return True
         if path.suffix == ".h" and "include" in path.parts and "private" not in path.parts:
             return ("private" in dependency.parts or "kernel" in dependency.parts or
+                    (driver_root(path) and ("src" in dependency.parts or
+                                            dependency.name.startswith("_"))) or
                     dependency.name.endswith("_internal.h"))
         return False
 
@@ -115,9 +181,12 @@ def weak_symbol(words, i, assembly):
     word = words[i]
     if assembly and word == "." and words[i + 1] in {"weak", "weakref"}:
         return words[i + 2] if words[i + 3] != "," else ".weak"
+    if word == "_Pragma" and words[i + 1] == "(" and re.match(r'"\s*weak\b', words[i + 2]):
+        return words[i + 2]
     if word == "#" and words[i + 1:i + 3] == ["pragma", "weak"]:
         return words[i + 3]
-    if word == "__WEAK" or (word == "weak" and words[i - 3:i] == ["gnu", ":", ":"]):
+    if word in {"__WEAK", "__weak"} or (
+            word in {"weak", "weakref"} and words[i - 3:i] == ["gnu", ":", ":"]):
         return word
     if word not in {"__attribute__", "__attribute"}:
         return None
@@ -125,7 +194,7 @@ def weak_symbol(words, i, assembly):
     weak = False
     for j in range(i + 1, len(words)):
         depth += (words[j] == "(") - (words[j] == ")")
-        if depth == 2 and words[j] in {"weak", "__weak__", "weakref"}:
+        if depth == 2 and words[j] in {"weak", "__weak__", "weakref", "__weakref__"}:
             weak = True
         if not depth:
             if weak:
@@ -136,16 +205,18 @@ def weak_symbol(words, i, assembly):
     return None
 
 
-def client_mmio(words, i):
+def register_access(words, i):
     word = words[i]
+    if word == "ULMK_MMAP_PERIPH":
+        return True
     if words[i + 1] == "(":
         if MMIO.fullmatch(word):
             return True
-        if word in {"rd", "wr"} and (words[i + 2].isupper() or
-                                    REGISTER.fullmatch(words[i + 2])):
+        if word in {"rd", "wr"}:
             return True
     if (words[i + 1] == "->" and words[i + 2].isupper() and
-            re.fullmatch(r"(?:GPIO|UART|USART|SPI|I2C|TIM|DMA|ADC|NVIC|SCB)\w*", word)):
+            re.fullmatch(r"(?:GPIO|UART|USART|SPI|I2C|TIM|DMA|ADC|NVIC|SCB|RCC|"
+                         r"EXTI|LTDC|FDCAN|QUADSPI|regs?)\w*", word)):
         return True
     # Volatile shared RAM is legal. Look for a pointer cast to a register
     # address, not just a qualifier or the presence of an address in an IPC.
@@ -155,19 +226,54 @@ def client_mmio(words, i):
                 break
             if words[j] == ")" and words[j - 1] == "*":
                 k = j + 1
-                if words[k:k + 3] == ["(", "uintptr_t", ")"]:
-                    k += 3
                 while words[k] == "(":
-                    k += 1
+                    k += 3 if words[k + 1:k + 3] == ["uintptr_t", ")"] else 1
                 return bool(REGISTER.fullmatch(words[k]))
     return False
 
 
-def inspect(path, source, headers, report):
+def inspect_build(source, report):
+    # Keep line numbers when removing CMake bracket comments.
+    source = re.sub(r"#\[(=*)\[.*?\]\1\]", lambda m: "\n" * m[0].count("\n"),
+                    source, flags=re.S)
+    source_local = False
+    for line, text in enumerate(source.splitlines(), 1):
+        text = text.partition("#")[0]
+        if re.match(r"\s*set_property\s*\(\s*SOURCE\b", text, re.I):
+            source_local = True
+        if match := DM.search(text):
+            report(line, "native-dm", match[0])
+        # Source-local options are checked against their actual translation
+        # unit in compile_commands.json, e.g. the I2C server's board codec.
+        match = re.search(r"drivers/[\w-]+/(?:src|private)/?(?=[\";\s)]|$)", text)
+        if match and not source_local:
+            report(line, "driver-private", match[0])
+        if ")" in text:
+            source_local = False
+
+
+def inspect(repo, path, source, headers, report):
     layer = path.parts[0]
+    native = native_scope(repo, path)
+    if native and (match := DM.search(str(path))):
+        report(1, "native-dm", match[0])
+    if path.name in BUILD_FILES or path.suffix in {".cmake", ".mk"}:
+        if native:
+            inspect_build(source, report)
+        return set()
     items = list(tokens(source, report if layer == "kernel" else None))
     words = [word for _, word in items] + [""] * 6
-    client = "client" in path.stem.split("_")
+    driver = driver_root(path)
+    role = None
+    if "client" in path.stem.split("_"):
+        role = "client"
+    elif (driver or "portable" in path.parts) and "server" in path.stem.split("_"):
+        role = "server"
+    elif driver and path.suffix == ".h" and "include" in path.parts:
+        role = "api"
+    elif driver and (path.name in {"_protocol.h", "_hardware.h", "_server.h"} or
+                     path.name.endswith("_internal.h")):
+        role = "contract"
     assembly = path.suffix.lower() == ".s"
     braces = 0
     start = None
@@ -184,13 +290,26 @@ def inspect(path, source, headers, report):
                 header = header[1:-1]
             else:
                 continue
-            if forbidden_include(path, header, headers):
+            if (forbidden_include(path, header, headers) or
+                    (role and REGISTER_HEADER.fullmatch(Path(header).name))):
                 report(line, "include", header)
+            elif (layer != "tests" and (driver or native or repo == "apps")
+                  and private_import(path, header, headers)):
+                report(line, "driver-private", header)
+        if native and (DM.fullmatch(word) or word.startswith('"/dev/')):
+            report(line, "native-dm", word)
+        if native and word.startswith('"') and words[i - 1] == "include" and DM.search(word):
+            report(line, "native-dm", word)
         inline_asm = word in {"asm", "__asm", "__asm__"} and '""' not in words[i + 1:i + 4]
         if layer == "kernel" and (CONCRETE.fullmatch(word) or inline_asm):
             report(line, "concrete-arch", word)
-        if client and client_mmio(words, i):
-            report(line, "client-mmio", word)
+        if role and register_access(words, i):
+            report(line, f"{role}-mmio", word)
+        if role and VENDOR.fullmatch(word):
+            report(line, f"{role}-hal", word)
+        if (driver and role in {"client", "server"} and word == "words" and
+                words[i - 1] in {".", "->"} and next_word in {"[", "="}):
+            report(line, "ipc-layout", "move wire fields to the private codec")
         symbol = weak_symbol(words, i, assembly)
         if symbol:
             report(line, "weak", symbol)
@@ -212,10 +331,11 @@ def inspect(path, source, headers, report):
             if word.startswith("ulmk_arch_") and words[i + 1] == "("}
 
 
-def check(root, repo):
-    paths = list(sources(root))
+def check(root, repo, paths, owners):
     headers = {layer: {p for p in paths if p.parts[0] == layer and p.suffix == ".h"}
                for layer in ("kernel", "arch")}
+    headers["private"] = owners
+    headers["local"] = {p for p in paths if p.suffix == ".h" and not driver_root(p)}
     counts = Counter()
     interface = set()
 
@@ -231,7 +351,7 @@ def check(root, repo):
             print(f"{location}: error [{rule}] {detail}", file=sys.stderr)
 
     for path in paths:
-        names = inspect(path, (root / path).read_text(), headers, report)
+        names = inspect(repo, path, (root / path).read_text(), headers, report)
         if path.parts[0] == "arch" and path.name == "ulmk_arch.h":
             interface.update(names)
     if repo == "ulmk":
@@ -248,16 +368,89 @@ def check(root, repo):
     return counts["errors"]
 
 
+def check_commands(path, source, board):
+    try:
+        commands = json.loads(source)
+        units = {Path(item["file"]) for item in commands}
+    except (ValueError, KeyError, TypeError):
+        units = set()
+    if not units:
+        print(f"{path}: empty or invalid compilation database", file=sys.stderr)
+        return 1
+    errors = 0
+    for item in commands:
+        file = Path(item["file"])
+        command = item.get("command") or " ".join(item.get("arguments", []))
+        if board and str(board / "deps") + "/" in command:
+            if (not file.is_relative_to(board) or file.name == "client.c" or
+                    (board.name == "witte_linum" and file.name == "server.c")):
+                print(f"{file}: error [vendor-private] unexpected board SDK path",
+                      file=sys.stderr)
+                errors += 1
+        for driver in re.findall(r"(?:-I|-isystem)\s*\"?(?:[^\s\"]*/)?"
+                                 r"drivers/([\w-]+)/(?:src|private)(?=/|\s|\"|$)", command):
+            if (f"/drivers/{driver}/" not in str(file) and
+                    f"/common/{driver}/" not in str(file)):
+                print(f"{file}: error [driver-private] {driver} include path", file=sys.stderr)
+                errors += 1
+    if board and board.name in {"tc275_lite", "witte_linum"}:
+        for pilot in ("pwm", "i2c"):
+            for unit in (board.parent / "common" / pilot / "server.c",
+                         board / "drivers" / pilot / "src/hardware.c"):
+                if unit not in units:
+                    print(f"{path}: missing pilot source: {unit}", file=sys.stderr)
+                    errors += 1
+    return errors
+
+
+def check_native_build(root):
+    errors = 0
+    board = None
+    for name in ("CMakeCache.txt", "compile_commands.json", "ulmk.map"):
+        path = root / name
+        if not path.is_file() or not path.stat().st_size:
+            print(f"missing native build artifact: {path}", file=sys.stderr)
+            errors += 1
+            continue
+        source = path.read_text()
+        if name == "compile_commands.json":
+            errors += check_commands(path, source, board)
+        for line, text in enumerate(source.splitlines(), 1):
+            if name == "CMakeCache.txt" and text.startswith("ULMK_CHIP_DIR:"):
+                board = Path(text.partition("=")[2])
+            # CMake always records disabled and discoverable components too.
+            if name == "CMakeCache.txt" and not re.match(
+                    r"ULMK_COMP_\w+_ENABLED:\w+=(?:1|ON|YES|TRUE)$", text, re.I):
+                continue
+            if match := DM.search(text):
+                print(f"{path}:{line}: error [native-dm] {match[0]}", file=sys.stderr)
+                errors += 1
+    return errors
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boards", type=Path)
     parser.add_argument("--apps", type=Path)
     parser.add_argument("--amp", type=Path)
+    parser.add_argument("--native-build", type=Path, action="append", default=[])
     args = parser.parse_args()
-    errors = check(Path(__file__).resolve().parents[1], "ulmk")
-    for repo, root in vars(args).items():
-        if root:
-            if not root.is_dir():
-                parser.error(f"missing {repo} directory: {root}")
-            errors += check(root, repo)
+    roots = {"ulmk": Path(__file__).resolve().parents[1]}
+    owners = defaultdict(set)
+    trees = {}
+    for repo in ("boards", "apps", "amp"):
+        if root := getattr(args, repo):
+            roots[repo] = root
+    for repo, root in roots.items():
+        if not root.is_dir():
+            parser.error(f"missing {repo} directory: {root}")
+        trees[repo] = list(sources(root, repo))
+        if repo != "ulmk" and not trees[repo]:
+            parser.error(f"empty {repo} checkout: {root}")
+        for path in trees[repo]:
+            if path.suffix == ".h" and (owner := driver_root(path)):
+                if "src" in path.parts or "private" in path.parts or path.name.startswith("_"):
+                    owners[path.name].add(owner)
+    errors = sum(check(root, repo, trees[repo], owners) for repo, root in roots.items())
+    errors += sum(check_native_build(root) for root in args.native_build)
     sys.exit(int(errors != 0))

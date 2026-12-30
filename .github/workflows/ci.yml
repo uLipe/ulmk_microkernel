@@ -104,6 +104,99 @@ jobs:
         run: |
           python3 tools/dev.py build --no-components --component hello_world
 
+  bsp-contracts:
+    name: BSP contracts and native builds
+    needs: docker-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out BSP, application and AMP repositories
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          for repo in ulmk_boards ulmk_apps ulmk_assymetric; do
+            url="https://github.com/uLipe/$repo.git"
+            ref="$BRANCH"
+            # Only a missing matching branch may fall back. A missing repo,
+            # failed fetch or incomplete checkout must fail this job.
+            git ls-remote --exit-code --heads "$url" "refs/heads/$ref" || {
+              status=$?
+              if [ "$status" != 2 ]; then exit "$status"; fi
+              ref=main
+            }
+            git clone --depth 1 --branch "$ref" "$url" "../$repo"
+            git -C "../$repo" rev-parse HEAD
+          done
+          git -C ../ulmk_apps submodule update --init --depth 1 deps/lvgl
+
+      - name: Fetch BSP dependencies
+        run: |
+          deps=../ulmk_boards/tc275_lite/deps/illd_tc2x
+          git clone --depth 1 --branch V1.22.0 --sparse \
+            https://github.com/Infineon/illd_release_tc2x.git "$deps"
+          git -C "$deps" sparse-checkout set --cone src/TC27D \
+            examples/BaseFramework_TC27D/0_Src/AppSw/CpuGeneric/Config
+          bash ../ulmk_boards/witte_linum/deps/fetch.sh
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check native boundaries, resources and contracts
+        run: |
+          docker run --rm --network none -v "$PWD:/workspace:ro" -w /workspace \
+            -v "$PWD/../ulmk_apps:/ulmk_apps:ro" \
+            -v "$PWD/../ulmk_boards:/ulmk_boards:ro" \
+            -v "$PWD/../ulmk_assymetric:/amp:ro" \
+            "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
+              python3 tools/check_boundaries.py --boards /ulmk_boards --apps /ulmk_apps --amp /amp
+              make -C tests/resources_unit gen_config run
+              make -C /ulmk_apps/tests ULMK=/workspace LINUM=/ulmk_boards/witte_linum gen_config run
+              make -C /ulmk_boards/tc275_lite/tests/driver_unit gen_config run
+              make -C /ulmk_boards/tc275_lite/drivers/gpsr/tests gen_config run
+              make -C /ulmk_boards/tc275_lite/amp/tests gen_config run
+              for name in board_start hil_sessions ipc_codecs linum_native \
+                          linum_transfers portable tc275_transfers; do
+                test -f "/ulmk_boards/tests/$name/Makefile"
+              done
+              for suite in /ulmk_boards/tests/*/Makefile; do
+                dir=${suite%/Makefile}
+                timeout -k 10s 120s make -C "$dir" ULMK=/workspace \
+                  BUILD="/tmp/${dir##*/}" gen_config run
+              done
+            '
+
+      - name: Generate DTS resources and link both BSPs without Device Manager
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
+            -v "$PWD/../ulmk_apps:/ulmk_apps:ro" \
+            -v "$PWD/../ulmk_boards:/ulmk_boards:ro" \
+            "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
+              build() {
+                cmake -S . -B "/tmp/$1" \
+                  -DCMAKE_TOOLCHAIN_FILE="/workspace/cmake/toolchain-$2-gcc.cmake" \
+                  -DULMK_CHIP_DIR="/ulmk_boards/$1" \
+                  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+                  -DULMK_COMP_ulmk_device_manager_ENABLED=OFF \
+                  -DULMK_COMP_ulmk_device_classes_ENABLED=OFF \
+                  "-DULMK_COMP_${3}_ENABLED=ON"
+                test -s "/tmp/$1/generated/ulmk/resources.h"
+                cmake --build "/tmp/$1" --parallel 4
+              }
+              build tc275_lite tricore board_pwm_led
+              build witte_linum arm display_hello
+              python3 tools/check_boundaries.py \
+                --native-build /tmp/tc275_lite --native-build /tmp/witte_linum
+            '
+
   # ── Unit tests (host-compiled with Unity, no QEMU needed) ─────────────────
   unit-tests:
     name: Unit tests
