@@ -163,10 +163,12 @@ jobs:
               make -C /ulmk_userspace_drivers/tests/generator gen_config run
               make -C /ulmk_userspace_drivers/tests/manager ULMK=/workspace gen_config run
               make -C /ulmk_userspace_drivers/tests/profiles \
-                ULMK=/workspace BOARDS=/ulmk_boards gen_config run
+                ULMK=/workspace BOARDS=/ulmk_boards gen_config run examples
               for suite in /ulmk_userspace_drivers/tests/conformance/*/Makefile; do
                 make -C "${suite%/Makefile}" ULMK=/workspace gen_config run
               done
+              make -C /ulmk_userspace_drivers/tests/conformance/gpio \
+                ULMK=/workspace BOARDS=/ulmk_boards gen_config bindings
               make -C tests/resources_unit gen_config run
               make -C /ulmk_apps/tests ULMK=/workspace LINUM=/ulmk_boards/witte_linum gen_config run
               make -C /ulmk_boards/tc275_lite/tests/driver_unit gen_config run
