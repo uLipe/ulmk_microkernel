@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](linker_spec.md)
 
+<!-- doc:reference -->
+
 Consulte `generated/ulmk.ld` para entender as regras de posicionamento e
 `ulmk.map` para ver onde cada objeto ficou. Ambos estão no diretório de
 compilação do firmware, `../build/ulipe-<arch>-<board>/`. Altere as entradas

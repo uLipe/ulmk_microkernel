@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](smp_spec.md)
 
+<!-- doc:reference -->
+
 Mova o servidor de amostragem do [guia do desenvolvedor](pt-BR/developer-guide/index.md)
 para a CPU1 e deixe o cliente na CPU0. O cliente continua chamando um
 endpoint; o servidor continua respondendo a um TID. O que muda é quem

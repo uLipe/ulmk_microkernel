@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](arch_porting_guide.md)
 
+<!-- doc:reference -->
+
 [Portabilidade](pt-BR/porting/index.md) · [Contrato de arquitetura](arch_api_spec.pt-BR.md) · [Sistema de build](build_system_spec.pt-BR.md) · [Linker](linker_spec.pt-BR.md)
 
 Primeiro, decida se precisa de um porte. Outra UART, mapa de memória,

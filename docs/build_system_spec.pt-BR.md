@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](build_system_spec.md)
 
+<!-- doc:reference -->
+
 Escolha primeiro o que precisa gerar. A **compilação do firmware** reúne o
 kernel, o código da placa e a aplicação escolhida em um único ELF, `ulmk`.
 A **geração do SDK** empacota um script de linker específico da placa,

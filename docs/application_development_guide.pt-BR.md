@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](application_development_guide.md)
 
+<!-- doc:reference -->
+
 [Visão geral](pt-BR/overview/index.md) · [Primeiros passos](pt-BR/getting-started/index.md) · [Guia do usuário](pt-BR/user-guide/index.md) · [Referência](pt-BR/reference/index.md)
 
 Este manual parte da primeira demonstração e explica como dividir a

@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](../../docs/assets/icons/en.svg)](README.md)
 
+<!-- doc:reference -->
+
 Os simuladores de tela e ponteiro exercitam o protocolo genérico opcional.
 Não são os contratos PURE de SCREEN e INPUT. O gerenciador e os cabeçalhos
 públicos ficam em `../ulmk_userspace_drivers/`, a partir de `ulmk/`.

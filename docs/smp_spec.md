@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](smp_spec.pt-BR.md)
 
+<!-- doc:reference -->
+
 Move the sampling server in the [developer guide](en/developer-guide/index.md)
 to CPU1 and leave the client on CPU0. The client still calls an endpoint;
 the server still replies to a TID. What changes is who may edit each

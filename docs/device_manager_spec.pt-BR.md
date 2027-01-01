@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](device_manager_spec.md)
 
+<!-- doc:reference -->
+
 [Referência](pt-BR/reference/index.md) · [Manual de aplicações](application_development_guide.pt-BR.md) · [API C pública](api_spec.pt-BR.md)
 
 Use `<ulmk_device.h>` para abrir um dispositivo pelo nome. Um caminho como

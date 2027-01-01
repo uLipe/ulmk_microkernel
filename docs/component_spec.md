@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](component_spec.pt-BR.md)
 
+<!-- doc:reference -->
+
 A component is a selectable unit of userspace code. Enabling it builds a static
 library. It does **not** create a thread, start a service or grant access to
 hardware. The root thread decides what runs, in which order and with which

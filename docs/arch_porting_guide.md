@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](arch_porting_guide.pt-BR.md)
 
+<!-- doc:reference -->
+
 [Porting](en/porting/index.md) · [Architecture contract](arch_api_spec.md) · [Build system](build_system_spec.md) · [Linker](linker_spec.md)
 
 First decide whether you need a port. A different UART, memory map, timer

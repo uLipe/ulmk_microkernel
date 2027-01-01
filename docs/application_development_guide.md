@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](application_development_guide.pt-BR.md)
 
+<!-- doc:reference -->
+
 [Overview](en/overview/index.md) · [Getting started](en/getting-started/index.md) · [User guide](en/user-guide/index.md) · [Reference](en/reference/index.md)
 
 This manual starts where the first demo leaves off. It explains how to

@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](../../../../docs/assets/icons/en.svg)](TRAP_LIMITATIONS.md)
 
+<!-- doc:reference -->
+
 [Portabilidade](../../../../docs/pt-BR/porting/index.md) · [Perfil TC397B](README.pt-BR.md) · [API de arquitetura](../../../../docs/arch_api_spec.pt-BR.md)
 
 `mem_isolation: PASS` significa que as verificações habilitadas passaram.

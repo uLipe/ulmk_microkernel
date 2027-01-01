@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](arch_api_spec.pt-BR.md)
 
+<!-- doc:reference -->
+
 [Porting](en/porting/index.md) · [Porting guide](arch_porting_guide.md) · [Userspace API](api_spec.md) · [SMP](smp_spec.md)
 
 Use this specification to decide **who owns a decision** and **what must

@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](component_spec.md)
 
+<!-- doc:reference -->
+
 Um componente é uma unidade de código de usuário que pode ser selecionada
 na compilação. Habilitá-lo gera uma biblioteca estática. Isso **não** cria
 threads, inicia serviços nem concede acesso ao hardware. A thread raiz decide

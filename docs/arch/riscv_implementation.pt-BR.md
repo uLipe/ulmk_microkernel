@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](../assets/icons/en.svg)](riscv_implementation.md)
 
+<!-- doc:reference -->
+
 [Portabilidade](../pt-BR/porting/index.md) · [API de arquitetura](../arch_api_spec.pt-BR.md) · [Guia de porte](../arch_porting_guide.pt-BR.md) · [SMP](../smp_spec.pt-BR.md)
 
 O exemplo deste guia é a placa [QEMU virt](../../boards/qemu_riscv_virt/board.cmake).

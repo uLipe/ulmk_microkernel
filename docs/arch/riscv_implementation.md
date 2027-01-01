@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](../assets/icons/pt-BR.svg)](riscv_implementation.pt-BR.md)
 
+<!-- doc:reference -->
+
 [Porting](../en/porting/index.md) · [Architecture API](../arch_api_spec.md) · [Porting guide](../arch_porting_guide.md) · [SMP](../smp_spec.md)
 
 Use [QEMU virt](../../boards/qemu_riscv_virt/board.cmake) as the running

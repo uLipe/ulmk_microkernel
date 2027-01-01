@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](build_system_spec.pt-BR.md)
 
+<!-- doc:reference -->
+
 Choose the output first. A **firmware build** links the kernel, board and
 selected application into one ELF named `ulmk`. An **SDK build** packages a
 board-specific linker script, headers and static libraries. The SDK consumer

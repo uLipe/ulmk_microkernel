@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](arch_api_spec.md)
 
+<!-- doc:reference -->
+
 [Portabilidade](pt-BR/porting/index.md) · [Guia de porte](arch_porting_guide.pt-BR.md) · [API de usuário](api_spec.pt-BR.md) · [SMP](smp_spec.pt-BR.md)
 
 Use esta especificação para decidir **quem toma cada decisão** e **o que

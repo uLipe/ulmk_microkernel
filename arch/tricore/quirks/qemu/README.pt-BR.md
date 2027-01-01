@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](../../../../docs/assets/icons/en.svg)](README.md)
 
+<!-- doc:reference -->
+
 [Portabilidade](../../../../docs/pt-BR/porting/index.md) · [API de arquitetura](../../../../docs/arch_api_spec.pt-BR.md) · [Interpretação dos traps da MPU](TRAP_LIMITATIONS.pt-BR.md)
 
 A máquina `KIT_AURIX_TC397B_TRB` do Linumiz executa o perfil `qemu_tc3xx`

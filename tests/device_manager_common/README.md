@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](../../docs/assets/icons/pt-BR.svg)](README.pt-BR.md)
 
+<!-- doc:reference -->
+
 The display and pointer fixtures exercise the optional generic protocol.
 They are not the PURE SCREEN and INPUT contracts. The manager and public
 headers live in `../ulmk_userspace_drivers/`, relative to `ulmk/`.

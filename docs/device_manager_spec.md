@@ -2,6 +2,8 @@
 
 [![Leia esta documentação em Português (Brasil)](assets/icons/pt-BR.svg)](device_manager_spec.pt-BR.md)
 
+<!-- doc:reference -->
+
 [Reference](en/reference/index.md) · [Application manual](application_development_guide.md) · [Public C API](api_spec.md)
 
 Use `<ulmk_device.h>` to open a device by name. A path such as `/dev/can0`

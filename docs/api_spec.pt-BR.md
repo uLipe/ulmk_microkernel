@@ -2,6 +2,8 @@
 
 [![Read this documentation in English](assets/icons/en.svg)](api_spec.md)
 
+<!-- doc:reference -->
+
 [Referência](pt-BR/reference/index.md) · [Manual de aplicações](application_development_guide.pt-BR.md) · [Gerenciador de dispositivos](device_manager_spec.pt-BR.md)
 
 Inclua [`<ulmk/microkernel.h>`](../include/ulmk/microkernel.h). Esta referência
