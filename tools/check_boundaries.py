@@ -104,8 +104,14 @@ def binding_symbol(driver, role, word, words):
     return False
 
 
+def board_consumer(repo, path):
+    return repo == "boards" and ("components" in path.parts or path.parts[0] == "examples")
+
+
 def native_scope(repo, path):
-    if "components" in path.parts and (repo == "boards" or path.parts[0] == "boards"):
+    if board_consumer(repo, path):
+        return False
+    if "components" in path.parts and path.parts[0] == "boards":
         return False
     if repo == "ulmk":
         return path.parts[0] in {"kernel", "arch", "include", "stub", "boards", "drivers",
@@ -318,8 +324,7 @@ def inspect(repo, path, source, headers, report):
     items = list(tokens(source, report if layer == "kernel" else None))
     words = [word for _, word in items] + [""] * 6
     driver = driver_root(path)
-    consumer = ((repo == "apps" and layer != "tests") or
-                (repo == "boards" and "components" in path.parts))
+    consumer = (repo == "apps" and layer != "tests") or board_consumer(repo, path)
     port = (repo == "boards" and driver and "drivers" in path.parts and
             class_name(driver.name) in CLASSES | INTERNAL | {"qspi"})
     binding = repo == "boards" and (driver or path.name == "board_services.c")

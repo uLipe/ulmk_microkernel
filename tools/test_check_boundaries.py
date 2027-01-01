@@ -278,6 +278,16 @@ class Boundaries(unittest.TestCase):
             self.assertIn(f"{path.removeprefix('../b/').removeprefix('../a/')}:1: error [native-dm]",
                           out)
 
+    def test_board_examples_are_consumers_not_native_drivers(self):
+        self.write("../b/examples/demo/CMakeLists.txt", "REQUIRES ulmk_userspace_drivers")
+        self.write("../b/examples/demo/root.c", '#include <ulmk/can.h>')
+        self.check(0, "--boards", "../b")
+        self.write("../b/examples/demo/root.c", '#include <can.h>')
+        self.write("../b/kit/drivers/can/examples/demo.c", '#include <ulmk_device.h>')
+        out = self.check(1, "--boards", "../b")
+        self.assertIn("examples/demo/root.c:1: error [native-client]", out)
+        self.assertIn("kit/drivers/can/examples/demo.c:1: error [native-dm]", out)
+
     def test_consumers_cannot_import_private_driver_headers(self):
         self.write("../d/classes/pwm/_protocol.h", "")
         self.write("../d/classes/pwm/server.c", '#include "_protocol.h"')

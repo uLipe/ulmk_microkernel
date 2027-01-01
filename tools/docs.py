@@ -10,6 +10,11 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
+if __package__:
+    from . import doc_examples
+else:
+    import doc_examples
+
 
 LABEL = {
     "pt-BR": "Leia esta documentação em Português (Brasil)",
@@ -77,16 +82,26 @@ def parse(text):
     return anchors, links, fence, outline
 
 
-def check(root):
+def check(root, *, guides=False, sync=False):
     files = subprocess.check_output(
         ["git", "-c", f"safe.directory={root}", "ls-files", "-z",
          "--cached", "--others", "--exclude-standard"], cwd=root)
     paths = {Path(p) for p in os.fsdecode(files).split("\0") if p and (root / p).is_file()}
     pages = {p: (root / p).read_text(encoding="utf-8") for p in paths if p.suffix == ".md"}
+    errors = doc_examples.diagrams(root, paths) if guides else []
+    sources = {}
+    changed = []
+    for path, text in sorted(pages.items()):
+        rendered, sources[path] = doc_examples.examples(
+            root, paths, path, text, guides, sync, errors)
+        if text != rendered:
+            if (root / path).is_symlink():
+                errors.append(f"{path}: refusing to rewrite a symlink")
+            pages[path] = rendered
+            changed.append(path)
     parsed = {p: parse(text) for p, text in pages.items()}
     edges = {p: set() for p in pages}
     dirs = {d for p in paths for d in p.parents}
-    errors = []
 
     for path in [Path("README.md"), *(Path("docs/en", s, "index.md") for s in SECTIONS)]:
         if path not in pages:
@@ -99,6 +114,10 @@ def check(root):
         if not text.startswith("# ") or lines[1:3] != ["", button(path)]:
             errors.append(f"{path}: expected title, blank line and {button(path)}")
         _, links, fence, outline = parsed[path]
+        if guides:
+            errors.extend(doc_examples.source_links(path, text, links))
+        if language(path) == "en" and peer in sources and sources[path] != sources[peer]:
+            errors.append(f"{path}: examples differ from {peer}")
         if language(path) == "en" and peer in parsed and outline != parsed[peer][3]:
             errors.append(f"{path}: heading levels or code blocks differ from {peer}")
         if fence:
@@ -142,13 +161,22 @@ def check(root):
                 errors.append(f"{path}: translations disagree on link to {diff}")
     for err in errors:
         print(f"{root.name}: {err}", file=sys.stderr)
+    if sync and not errors:
+        for path in changed:
+            (root / path).write_text(pages[path], encoding="utf-8")
+            print(f"{root.name}: synchronized {path}")
     print(f"{root.name}: {len(pages)} pages, {sum(len(p[1]) for p in parsed.values())} "
-          f"links, {len(errors)} errors")
+          f"links, {sum(map(len, sources.values()))} examples, {len(errors)} errors")
     return len(errors)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--guides", action="store_true",
+                        help="require source-backed tutorials and grayscale diagram pairs")
+    parser.add_argument("--sync-examples", action="store_true",
+                        help="refresh marked examples in the books (default: check only)")
     parser.add_argument("repositories", type=Path, nargs="*", default=[Path.cwd()])
     args = parser.parse_args()
-    sys.exit(int(sum(check(root.resolve()) for root in args.repositories) != 0))
+    sys.exit(int(sum(check(root.resolve(), guides=args.guides, sync=args.sync_examples)
+                     for root in args.repositories) != 0))

@@ -95,10 +95,13 @@ jobs:
               python3 tools/check_boundaries.py
             '
 
-      - name: Check documentation links and language pairs
+      - name: Test documentation checks and validate the kernel book
         run: |
           docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
-            ulipe-microkernel:dev python3 tools/docs.py
+            ulipe-microkernel:dev sh -ec '
+              python3 -B tools/test_docs.py
+              python3 -B tools/docs.py --guides
+            '
 
       - name: Build kernel (hello_world)
         run: |
@@ -158,6 +161,10 @@ jobs:
             -v "$PWD/../ulmk_assymetric:/amp:ro" \
             -v "$PWD/../ulmk_userspace_drivers:/ulmk_userspace_drivers:ro" \
             "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" sh -ec '
+              python3 -B tools/docs.py --guides /ulmk_apps /ulmk_userspace_drivers /ulmk_boards /amp
+              python3 -B tools/test_doc_recipes.py drivers /ulmk_userspace_drivers
+              ULMK=/workspace python3 -B tools/test_doc_recipes.py boards /ulmk_boards
+              python3 -B tools/test_doc_recipes.py amp /amp
               python3 tools/check_boundaries.py --boards /ulmk_boards --apps /ulmk_apps \
                 --amp /amp --drivers /ulmk_userspace_drivers
               make -C /ulmk_userspace_drivers/tests/generator gen_config run
@@ -189,6 +196,14 @@ jobs:
                   BUILD="/tmp/${dir##*/}" gen_config run
               done
             '
+
+      - name: Boot the standalone AMP component example
+        run: |
+          docker run --rm --network none -v "$PWD:/workspace:ro" -w /amp \
+            -v "$PWD/../ulmk_assymetric:/amp:ro" \
+            -v "$PWD/../ulmk_assymetric/cmake/smoke:/ulmk_apps/amp_smoke:ro" \
+            "${{ needs.docker-image.outputs.image }}:sha-${{ github.sha }}" \
+            bash cmake/smoke/run.sh
 
       - name: Run custom device tests against the standalone SDK
         run: |
