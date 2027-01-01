@@ -77,9 +77,10 @@ contagens de 128 e `DUAL_ULMK: PASS`. Se aparecer `rc=-5`, verifique primeiro
 se a imagem remota foi carregada no hart correto. O nome do relatório vem
 do host, não identifica qual firmware respondeu.
 
-Para uma chamada de uma palavra fora do ulmk, compare `samples/hello_remote/host/hello.c`
-com `samples/hello_remote/remote/echo.c` no repositório AMP. `samples/remote_service/`
-mostra o Zephyr coletando amostras ao longo de duas sessões em uma imagem do simulador.
+Para uma chamada de uma palavra fora do ulmk, o repositório AMP traz um eco
+sem kernel ao lado do par dual-ulmk. `samples/remote_service/` mostra o
+Zephyr coletando amostras ao longo de duas sessões em uma imagem do
+simulador.
 
 Leia `../ulmk_assymetric/docs/ipc_spec.pt-BR.md` e compare a
 [especificação SMP](../../smp_spec.pt-BR.md) com a [API local](../../api_spec.pt-BR.md).

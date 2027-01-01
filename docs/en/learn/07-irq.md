@@ -41,12 +41,43 @@ irq_sw: PASS
 
 ## Two notifications, two jobs
 
-Open `tests/sdk_suite/irq_sw/root_thread.c`.
+Root creates `g_irq_notif` for the interrupt and `g_sync_notif` for test
+coordination. `irq_server` receives `ULMK_CAP_IRQ`. It binds logical line
+10 to bit **index 0**, enables the line and then waits:
 
-1. Root creates `g_irq_notif` for the interrupt and `g_sync_notif` for test
-   coordination. `irq_server` receives `ULMK_CAP_IRQ`. With
-   `ulmk_irq_bind_hw` it binds logical line 10 to bit **index 0**.
-   After `ulmk_irq_enable`, it announces that it's ready.
+<!-- example: tests/sdk_suite/irq_sw/root_thread.c#irq-delivery -->
+```c
+	ret = ulmk_irq_bind_hw(UL_IRQ_SRPN, g_irq_notif, 0u,
+			       (uintptr_t)UL_IRQ_SRC_REG);
+	if (ret != ULMK_OK) {
+		sdk_puts("irq_sw: bind FAIL\n");
+		g_test_result = 0;
+		ulmk_thread_exit();
+	}
+	if (ulmk_irq_enable(UL_IRQ_SRPN) != ULMK_OK) {
+		sdk_puts("irq_sw: enable FAIL\n");
+		g_test_result = 0;
+		ulmk_thread_exit();
+	}
+
+	ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);
+	sdk_puts("irq_sw: server ready\n");
+
+	for (i = 0; i < ITER_COUNT; i++) {
+		bits = 0u;
+		ret  = ulmk_notif_wait(g_irq_notif, IRQ_BIT, &bits);
+		if (ret < 0 || !(bits & IRQ_BIT)) {
+			g_test_result = 0;
+			ulmk_thread_exit();
+		}
+		ulmk_irq_ack(UL_IRQ_SRPN);
+		g_irq_count++;
+		ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);
+	}
+	sdk_puts("irq_sw: basic delivery PASS\n");
+```
+
+1. After `ulmk_irq_enable`, the server announces that it's ready.
 2. `trigger` generates one interrupt per round. The server waits for
    **mask 1** (`1u << 0`) with `ulmk_notif_wait`, checks the bit, calls
    `ulmk_irq_ack` and signals `BIT_SRV_RDY`. This repeats ten times.
@@ -66,8 +97,8 @@ drained or that a sensor is wired correctly.
 stages of the protocol remain.
 
 **Procedure.** Append `--board boards/qemu_mps2_an500` to the command.
-In `tests/sdk_suite/_common/sdk_irq_trigger.h`, compare `sdk_irq_trigger`
-in the TriCore and ARM branches.
+Keep the server's wait loop unchanged. Compare only how the trigger
+function pokes the controller on TriCore versus ARM.
 
 **Check.** Look for the same three stages. TriCore uses SRC SETR; ARM uses
 NVIC STIR. Neither register appears in the server's wait loop.
@@ -79,12 +110,11 @@ replacing `board_blinky` with `gpio_led_notify`. When the console prints
 `gpio_led_notify: ready (press Button1)`, press and release Button1. The
 LEDs should exchange states on each high-to-low transition.
 
-Now open `../ulmk_boards/tc275_lite/components/gpio_led_notify/src/root_thread.c`.
-The thread opens `/dev/gpio0` once, then alternates `board_timer_sleep_us_checked()`
-and `ulmk_gpio_get()`.
-The timer wakes the thread, not the pin edge. A pulse between two samples
-can go unnoticed. Compare that with the previous IRQ experiment: which
-information can each mechanism lose?
+`gpio_led_notify` opens `/dev/gpio0` once, then alternates
+`board_timer_sleep_us_checked()` and `ulmk_gpio_get()`. The timer wakes
+the thread, not the pin edge. A pulse between two samples can go unnoticed.
+Compare that with the previous IRQ experiment: which information can each
+mechanism lose?
 
 See the [interrupt API](../../api_spec.md) and the
 [architecture interface](../../arch_api_spec.md).

@@ -49,15 +49,35 @@ com SMP, os harts compartilham o relógio virtual e o executor pula este caso.
 
 ## Do contador à estatística
 
-1. Em `include/ulmk/syscall_wcet.h`, veja a estrutura que cada thread pode
-   associar a si com `ulmk_wcet_bind`. `seq` distingue amostras sucessivas.
-   `delta = (end - begin) - blocked` mede o trecho instrumentado. Com a troca
-   de contexto na saída da trap, a espera pela resposta fica fora desse
-   trecho. A ausência de `blk=` não prova que o cliente nunca bloqueou.
-2. Em `../ulmk_apps/silicon/silicon_wcet/src/root_thread.c`,
-   `sample_void_fn` faz uma chamada de aquecimento e coleta oito amostras
-   para `thread_self`. `stats_from_samples` calcula mínimo, média inteira e
-   máximo. `emit_row` imprime esses três valores separados por barras.
+Cada thread pode associar a si um slot privado. `seq` distingue amostras
+sucessivas. `delta = (end - begin) - blocked` mede o trecho instrumentado:
+
+<!-- example: include/ulmk/syscall_wcet.h#slot -->
+```c
+struct ulmk_syscall_wcet_slot {
+	uint32_t magic;
+	uint32_t seq;
+	uint32_t nr;
+	/*
+	 * delta   = (end - begin) - blocked  — pure router/handler cycles
+	 * blocked = legacy mid-handler switch pause (0 with deferred
+	 *           trap-exit switch; ctx switch is outside begin..end)
+	 * Wall of the timed section is end - begin (== delta when blocked=0).
+	 */
+	uint32_t delta;
+	uint32_t begin;
+	uint32_t end;
+	uint32_t blocked;
+};
+```
+
+1. Com a troca de contexto na saída da trap, a espera pela resposta fica
+   fora desse trecho. A ausência de `blk=` não prova que o cliente nunca
+   bloqueou.
+2. O coletor silicon faz uma chamada de aquecimento e depois registra oito
+   amostras para `thread_self`. `stats_from_samples` calcula mínimo, média
+   inteira e máximo. `emit_row` imprime esses três valores separados por
+   barras.
 3. Cuidado com as linhas especiais. `mem_map_size_o1` traz **três médias**,
    para 64, 256 e 1024 bytes, comparadas com a primeira. `thread_exit` tem
    zeros porque a chamada não retorna, não porque seja gratuita.

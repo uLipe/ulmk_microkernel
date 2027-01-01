@@ -76,9 +76,9 @@ both counts of 128 and `DUAL_ULMK: PASS`. If you see `rc=-5`, first check
 whether the remote image was loaded on the right hart. The report name
 comes from the host; it doesn't identify which firmware replied.
 
-For a simpler one-word call outside ulmk, compare `samples/hello_remote/host/hello.c`
-with `samples/hello_remote/remote/echo.c` in the AMP tree. `samples/remote_service/`
-shows how Zephyr keeps sampling across two sessions in a single simulator image.
+For a simpler one-word call outside ulmk, the AMP tree ships a bare-metal
+echo next to the dual-ulmk pair. `samples/remote_service/` shows how Zephyr
+keeps sampling across two sessions in a single simulator image.
 
 Read `../ulmk_assymetric/docs/ipc_spec.md` and compare the
 [SMP specification](../../smp_spec.md) with the [local API](../../api_spec.md).

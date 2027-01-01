@@ -45,7 +45,36 @@ afinidade. A trilha usa RISC-V para SMP emulado, não o QEMU TriCore ou ARM.
 
 ## Da afinidade à revogação
 
-Abra `../ulmk_apps/silicon/silicon_smp_smoke/src/root_thread.c`.
+O programa silicon posiciona os trabalhadores por CPU. O caso do SDK
+`smp_mem_shootdown` mostra a mesma concessão, revogação e encerramento
+remotos em outro hart. O dono publica uma página, concede leitura, espera
+tráfego e só então retira a concessão antes de mudar a palavra:
+
+<!-- example: tests/sdk_suite/smp_mem_shootdown/root_thread.c#remote-reader -->
+```c
+	tid = spawn_cpu1("reader", reader, ULMK_CAP_NONE);
+	if (tid == ULMK_TID_INVALID)
+		fail("spawn reader");
+	if (ulmk_mem_grant((void *)g_page, 256u, tid, ULMK_PERM_READ) !=
+	    ULMK_OK)
+		fail("grant");
+	ulmk_notif_signal(g_go, 0x1u);
+
+	for (i = 0u; i < 100u && g_reads < 1000u; i++)
+		ulmk_sleep_ms(1u);
+	if (g_reads < 1000u)
+		fail("reader never ran");
+
+	if (ulmk_mem_revoke((void *)g_page, tid) != ULMK_OK)
+		fail("revoke");
+	g_page[0] = 2u;
+	ulmk_sleep_ms(20u);
+	if (g_leak)
+		fail("reader saw a write made after revoke");
+	if (ulmk_thread_priority_get(tid) != ULMK_ESRCH)
+		fail("reader not killed");
+	board_console_puts("smp_mem_shootdown: revoke ok\n");
+```
 
 1. A raiz verifica que está na CPU0 e configura `attr.cpu` para cada
    secundária. `worker` grava `ulmk_cpu_id() + 1` na posição solicitada.

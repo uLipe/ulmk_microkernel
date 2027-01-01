@@ -46,9 +46,10 @@ Exemplo de organização. A lista de serviços e as regiões de memória depende
 Faça três perguntas a cada passo: **de quem é o estado que muda, quem pode
 alterá-lo e quando a mudança se torna visível?** O bloco de controle da
 thread (TCB) guarda o estado dela mesmo quando a CPU executa outra thread.
-Compare os [campos do TCB](../../../kernel/include/ulmk_thread_internal.h)
-com os [campos por CPU](../../../kernel/include/ulmk_percpu.h). A thread
-que espera um resultado nem sempre é a `current` na CPU que o produz.
+Por exemplo, quando um servidor bloqueia, o TCB dele mantém o endereço do
+buffer de saída. O campo `current` da CPU passa a indicar a próxima thread
+em execução. Escrever o resultado para `current` em vez de quem espera
+atingiria a thread errada.
 
 Para saber o que a aplicação pode esperar, consulte o
 [guia do usuário](../user-guide/index.md) e a [API pública](../../api_spec.pt-BR.md).
@@ -56,6 +57,23 @@ Para portar o kernel, comece pela [interface de arquitetura](../../arch_api_spec
 e pelo [guia de portabilidade](../porting/index.md). A disposição dos
 registradores e a programação do controlador ficam nessa camada; elas não
 definem o que significa o sucesso de uma chamada.
+
+## Reproduza as transições
+
+Com o [ambiente preparado](../getting-started/index.md), execute estes
+programas independentes do SDK em `ulmk/` na máquina anfitriã. O executor
+usa o contêiner de desenvolvimento e encerra outros que usam a mesma imagem.
+
+```bash
+for case_name in notif_timeout sched_order preempt thread_lifecycle ipc_pi irq_stress cap_neg; do
+    python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt \
+        --test "sdk_suite/$case_name" || break
+done
+```
+
+Espere `<case_name>: PASS` para cada programa. Os capítulos explicam as
+verificações intermediárias. Os programas isolam uma transição por vez;
+nenhum mede a latência de ponta a ponta do serviço de amostragem ilustrativo.
 
 ## Como revisar uma mudança entre camadas
 
@@ -84,5 +102,9 @@ para comparar os fontes compilados com o inventário da placa. Use
 Erros bloqueiam a verificação. Notas indicam
 pontos para revisar, sem exigir reescrita. O verificador analisa includes
 diretos e tokens do código, sem expandir macros nem seguir chamadas indiretas.
+
+## Referência
+
+- Kernel: [ulmk_thread_internal.h](../../../kernel/include/ulmk_thread_internal.h) · [ulmk_percpu.h](../../../kernel/include/ulmk_percpu.h)
 
 Comece pela [espera do servidor](syscall.md) ou volte à [visão geral](../overview/index.md).

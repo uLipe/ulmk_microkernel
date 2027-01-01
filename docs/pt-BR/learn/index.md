@@ -8,9 +8,9 @@ desde uma aplicação com uma única tarefa até dois sistemas que cooperam sem
 compartilhar um escalonador.
 
 Você precisa saber ler funções, ponteiros e máscaras de bits em C. Não precisa
-conhecer o kernel por dentro. Em cada aula, leia o problema, faça uma previsão
-e só então compare a execução com o código. Anote separadamente o que viu no
-console e o que precisou deduzir da implementação.
+conhecer o kernel por dentro. Comece pelos programas e gravações fornecidos.
+Faça uma previsão, rode sem alterações e compare a saída com o exemplo.
+Anote separadamente o que viu no console e o que deduziu.
 
 ## Prepare a bancada
 
@@ -22,14 +22,20 @@ dos compiladores e do QEMU. A primeira construção da imagem pode demorar.
 | O que colocar lado a lado | Aulas que usam o repositório |
 |---|---|
 | `ulmk/` | Kernel, exemplos internos e suíte do SDK |
-| `ulmk_apps/` | 03, 05, 09 e 11 |
-| `ulmk_userspace_drivers/` | 06 e 07: perfis de dispositivos da TC275 Lite |
-| `ulmk_boards/` | 06: BSP e aplicação da TC275 Lite |
+| `ulmk_apps/` | 03 e os builds opcionais de `silicon_*` em 05, 09 e 11 |
+| `ulmk_userspace_drivers/` | 06; variantes TC275 Lite em 03 e 07; `silicon_*` em 05, 09 e 11 |
+| `ulmk_boards/` | 06 e os builds opcionais da TC275 Lite em 03, 05, 07, 09 e 11 |
 | `ulmk_assymetric/` | 10: dois firmwares no QEMU |
 
 Use versões compatíveis. Os caminhos como `../ulmk_apps/` partem de `ulmk/`.
-Sem placa, acompanhe a captura da aula 06 e faça o exercício no papel.
-As outras dez experiências usam emulação.
+Em 05, 09 e 11, as aplicações `silicon_*` exigem o componente de drivers
+e uma placa com o perfil `base`. Se definiu `ULMK_EXTERNAL_COMPONENTS`, mantenha
+`ulmk_userspace_drivers` na lista ou remova a variável para usar o padrão.
+Os experimentos do SDK em 05, 07 e 09 precisam apenas de `ulmk/`.
+
+Sem kit? Rode 01–05 e 07–10 no QEMU, simule os LEDs no papel em 06 e use
+as medições gravadas em 11. Para qualquer build da TC275, instale os headers
+TC27D conforme a [aula 06](06-led.md). Compilar não grava a placa.
 
 ## Percurso
 
@@ -51,9 +57,13 @@ As outras dez experiências usam emulação.
 
 - `build qemu` pode reutilizar o último executável da placa. Compile primeiro
   o componente indicado. Cada demonstração fornece sua própria thread raiz.
-- `tests e2e` compila um cliente do SDK; `tests silicon` também pode executar
-  aplicações de validação no QEMU. Rode um caso por vez: `dev.py tests`
-  encerra outros contêineres da mesma imagem antes de começar.
+- `tests e2e` gera `tests/sdk_suite/<caso>/<caso>.elf` a partir do cliente
+  fornecido. `tests silicon` usa QEMU, mas não fornece serviços ausentes da placa.
+  Um caso aprovado deve sair com código 0. Rode as variantes em sequência:
+  outra compilação do mesmo caso pode sobrescrever o executável.
+- Os trechos em C já fazem parte dos programas. Não os cole em outro projeto.
+  Nas alterações opcionais, guarde a linha original, mude só o arquivo
+  indicado, repita o comando e restaure a linha antes de prosseguir.
 - Leia o nome do caso e as etapas antes do resumo. `PASS` vale para as
   verificações executadas; `SKIP` não é evidência. Uma demonstração periódica
   pode estar correta sem nunca imprimir `PASS`.

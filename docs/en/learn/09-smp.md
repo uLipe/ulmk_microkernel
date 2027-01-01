@@ -47,7 +47,36 @@ ARM QEMU.
 
 ## From affinity to revocation
 
-Open `../ulmk_apps/silicon/silicon_smp_smoke/src/root_thread.c`.
+The silicon smoke program places workers by CPU. The SDK case
+`smp_mem_shootdown` shows the same remote grant, revoke and kill on
+another hart. The owner publishes a page, grants read access, waits for
+traffic, then withdraws the grant before changing the word:
+
+<!-- example: tests/sdk_suite/smp_mem_shootdown/root_thread.c#remote-reader -->
+```c
+	tid = spawn_cpu1("reader", reader, ULMK_CAP_NONE);
+	if (tid == ULMK_TID_INVALID)
+		fail("spawn reader");
+	if (ulmk_mem_grant((void *)g_page, 256u, tid, ULMK_PERM_READ) !=
+	    ULMK_OK)
+		fail("grant");
+	ulmk_notif_signal(g_go, 0x1u);
+
+	for (i = 0u; i < 100u && g_reads < 1000u; i++)
+		ulmk_sleep_ms(1u);
+	if (g_reads < 1000u)
+		fail("reader never ran");
+
+	if (ulmk_mem_revoke((void *)g_page, tid) != ULMK_OK)
+		fail("revoke");
+	g_page[0] = 2u;
+	ulmk_sleep_ms(20u);
+	if (g_leak)
+		fail("reader saw a write made after revoke");
+	if (ulmk_thread_priority_get(tid) != ULMK_ESRCH)
+		fail("reader not killed");
+	board_console_puts("smp_mem_shootdown: revoke ok\n");
+```
 
 1. Root checks that it's on CPU0 and sets `attr.cpu` for each secondary.
    `worker` stores `ulmk_cpu_id() + 1` in the requested slot. Zero means

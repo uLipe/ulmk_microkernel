@@ -14,6 +14,42 @@ kernel. Só o driver precisa acessar os registradores do console.
 Captura da UART de uma TC275 Lite, com pausas editadas.
 [Transcrição](docs/assets/animations/tc275-ping-pong.txt) · [Execute o ping-pong sem placa](docs/pt-BR/learn/03-ipc.md)
 
+## Imprima uma linha sem acessar o dispositivo
+
+No exemplo `hello_world`, a thread inicial (root) inicia os serviços da
+placa, cria uma notificação (`g_done`) e lança `hello_entry`. A nova thread
+pede ao servidor do console que imprima a mensagem e depois avisa a root:
+
+<!-- example: components/hello_world/src/hello_world.c#greeting -->
+```c
+#define HELLO_DONE_BIT	(1u << 0)
+
+static ULMK_PRIVATE ulmk_notif_t g_done;
+
+static void hello_entry(void *arg)
+{
+	(void)arg;
+
+	board_console_puts("ulmk: hello from userspace — hello world!\n");
+	(void)ulmk_notif_signal(g_done, HELLO_DONE_BIT);
+	ulmk_thread_exit();
+}
+
+void hello_world_wait(void)
+{
+	uint32_t bits;
+
+	if (g_done != ULMK_NOTIF_INVALID)
+		(void)ulmk_notif_wait(g_done, HELLO_DONE_BIT, &bits);
+}
+```
+
+No QEMU RISC-V, procure `ulmk: hello from userspace — hello world!`
+e o código de saída 0. Confira **os dois**: se a criação da notificação
+falhar, `hello_world_wait()` pula a espera e o simulador pode encerrar cedo
+demais. Em um serviço, informe a falha antes de lançar a thread e confira
+o retorno da sinalização para não deixar o cliente bloqueado.
+
 ## O que torna o ulmk diferente?
 
 - **Isolamento de memória.** A proteção de memória do processador permite

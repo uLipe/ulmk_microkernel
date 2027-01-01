@@ -122,9 +122,11 @@ static void driver_probe(void *arg)
 	g_drv_kind_denied = !ulmk_mem_map((void *)ULMK_DT_CONSOLE_BASE,
 					  ULMK_DT_CONSOLE_SIZE, ULMK_PERM_READ,
 					  ULMK_MMAP_SHARED);
+	/* doc:start driver-map */
 	p = ulmk_mem_map_resource(OWN_ID, ULMK_PERM_READ | ULMK_PERM_WRITE);
 	g_drv_mmap_ok = (uintptr_t)p == ULMK_DT_CONSOLE_BASE &&
 			ulmk_mem_unmap(p, ULMK_DT_CONSOLE_SIZE) == ULMK_OK;
+	/* doc:end driver-map */
 	ulmk_notif_signal(g_done, 0x2u);
 	ulmk_thread_exit();
 }
@@ -157,12 +159,14 @@ static int access_faults(ulmk_thread_attr_t *attr)
 
 static void check_mmio(void)
 {
+	/* doc:start driver-rights */
 	ulmk_thread_attr_t a = {
 		.name = "dprobe", .entry = driver_probe, .priority = 10u,
 		.stack_size = 2048u, .privilege = ULMK_PRIV_DRIVER,
 		.caps = ULMK_CAP_MAP_PERIPH | ULMK_CAP_MAP_SHARED | ULMK_CAP_IRQ,
 		.resource_mask = UINT64_C(1) << OWN_ID,
 	};
+	/* doc:end driver-rights */
 	uint32_t bits;
 	ulmk_tid_t tid;
 	void *other;
@@ -215,6 +219,7 @@ static void delegate_probe(void *arg)
 	    ulmk_thread_kill(leaf) == ULMK_OK) {
 		result |= 0x8u;
 	}
+	/* doc:start delegation-limits */
 	a.resource_mask |= UINT64_C(2);
 	if (ulmk_thread_create(&a) == ULMK_TID_INVALID) {
 		result |= 0x10u;
@@ -222,12 +227,14 @@ static void delegate_probe(void *arg)
 	if (ulmk_cap_grant(g_victim, ULMK_CAP_IRQ) == ULMK_EPERM) {
 		result |= 0x20u;
 	}
+	/* doc:end delegation-limits */
 	if (ulmk_notif_signal(g_done, result) != ULMK_OK) {
 		sdk_puts("cap_neg: delegate signal failed\n");
 	}
 	ulmk_thread_exit();
 }
 
+/* doc:start delegate */
 static void check_delegation(void)
 {
 	ulmk_thread_attr_t a = {
@@ -245,6 +252,7 @@ static void check_delegation(void)
 	      ulmk_notif_wait_timeout(g_done, 0x3cu, &bits, 100u) == ULMK_OK &&
 	      bits == 0x3cu);
 }
+/* doc:end delegate */
 
 void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
@@ -279,7 +287,9 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	CHECK("r_spawn",
 	      sdk_spawn_priv("ok", idle_victim, NULL, 200u, 1024u, 0u,
 			     ULMK_PRIV_USER) != ULMK_TID_INVALID);
+	/* doc:start grant-flag */
 	CHECK("r_cap", ulmk_cap_grant(g_victim, ULMK_CAP_SPAWN) == ULMK_OK);
+	/* doc:end grant-flag */
 	/* Root runs as DRIVER: a KERNEL child would escape its privilege. */
 	CHECK("r_priv_esc",
 	      sdk_spawn_priv("k", idle_victim, NULL, 200u, 1024u, 0u,

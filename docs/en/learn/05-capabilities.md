@@ -42,8 +42,28 @@ comparison succeeded, including when it expected a refusal.
 
 ## Walk through the matrix
 
-Open `../ulmk_apps/silicon/silicon_cap_neg/src/root_thread.c` and look for
-the names passed to `CHECK`.
+The silicon program and the SDK case `cap_neg` ask the same three
+questions. Root prepares a driver with the operations it needs and the
+bit for its own resource, then creates the thread:
+
+<!-- example: tests/sdk_suite/cap_neg/root_thread.c#driver-rights -->
+```c
+	ulmk_thread_attr_t a = {
+		.name = "dprobe", .entry = driver_probe, .priority = 10u,
+		.stack_size = 2048u, .privilege = ULMK_PRIV_DRIVER,
+		.caps = ULMK_CAP_MAP_PERIPH | ULMK_CAP_MAP_SHARED | ULMK_CAP_IRQ,
+		.resource_mask = UINT64_C(1) << OWN_ID,
+	};
+```
+
+That child may map **only** the delegated bank:
+
+<!-- example: tests/sdk_suite/cap_neg/root_thread.c#driver-map -->
+```c
+	p = ulmk_mem_map_resource(OWN_ID, ULMK_PERM_READ | ULMK_PERM_WRITE);
+	g_drv_mmap_ok = (uintptr_t)p == ULMK_DT_CONSOLE_BASE &&
+			ulmk_mem_unmap(p, ULMK_DT_CONSOLE_SIZE) == ULMK_OK;
+```
 
 1. `user_probe` receives `ULMK_CAP_NONE`. Trying to bind an IRQ should
    return `ULMK_EPERM`. For allocation and mapping the test checks for

@@ -17,6 +17,7 @@
 
 #define ULMK_SYSCALL_WCET_MAX_CPUS	8u
 
+/* doc:start slot */
 struct ulmk_syscall_wcet_slot {
 	uint32_t magic;
 	uint32_t seq;
@@ -32,6 +33,7 @@ struct ulmk_syscall_wcet_slot {
 	uint32_t end;
 	uint32_t blocked;
 };
+/* doc:end slot */
 
 extern volatile struct ulmk_syscall_wcet_slot
 	g_ulmk_syscall_wcet[ULMK_SYSCALL_WCET_MAX_CPUS];

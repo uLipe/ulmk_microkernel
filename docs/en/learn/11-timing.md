@@ -50,15 +50,35 @@ With SMP in QEMU, harts share the virtual clock and the runner skips this case.
 
 ## From the counter to the statistics
 
-1. In `include/ulmk/syscall_wcet.h`, examine the structure each thread can
-   bind with `ulmk_wcet_bind`. `seq` distinguishes successive samples.
-   `delta = (end - begin) - blocked` measures the instrumented section.
-   With context switching at trap exit, waiting for a reply falls outside
+Each thread can bind a private slot. `seq` distinguishes successive
+samples. `delta = (end - begin) - blocked` measures the instrumented
+section:
+
+<!-- example: include/ulmk/syscall_wcet.h#slot -->
+```c
+struct ulmk_syscall_wcet_slot {
+	uint32_t magic;
+	uint32_t seq;
+	uint32_t nr;
+	/*
+	 * delta   = (end - begin) - blocked  — pure router/handler cycles
+	 * blocked = legacy mid-handler switch pause (0 with deferred
+	 *           trap-exit switch; ctx switch is outside begin..end)
+	 * Wall of the timed section is end - begin (== delta when blocked=0).
+	 */
+	uint32_t delta;
+	uint32_t begin;
+	uint32_t end;
+	uint32_t blocked;
+};
+```
+
+1. With context switching at trap exit, waiting for a reply falls outside
    this section. Absence of `blk=` doesn't prove the client never blocked.
-2. In `../ulmk_apps/silicon/silicon_wcet/src/root_thread.c`,
-   `sample_void_fn` makes one warm-up call and collects eight samples for
-   `thread_self`. `stats_from_samples` calculates the minimum, integer mean
-   and maximum. `emit_row` prints the three values separated by slashes.
+2. The silicon collector makes one warm-up call and then records eight
+   samples for `thread_self`. `stats_from_samples` calculates the minimum,
+   integer mean and maximum. `emit_row` prints the three values separated
+   by slashes.
 3. Watch for special rows. `mem_map_size_o1` contains **three means**, for
    64, 256 and 1024 bytes, compared against the first. `thread_exit` has
    zeros because the call doesn't return, not because it's free.

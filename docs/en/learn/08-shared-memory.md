@@ -35,8 +35,50 @@ A successful grant alone wouldn't show that the owner could see the write.
 
 ## Follow the first word
 
-In `tests/sdk_suite/mem_grant/root_thread.c`, read `ulmk_root_thread` and
-`peer_entry` side by side:
+The owner maps the block, writes the first word and grants the peer both
+read and write access. The grant is the peer's only way in:
+
+<!-- example: tests/sdk_suite/mem_grant/root_thread.c#lend-page -->
+```c
+	page[0] = MAGIC_OWNER;
+	g_shared = page;
+
+	/* No inherited areas: the grant is the peer's only way in. */
+	peer = sdk_spawn("peer", peer_entry, NULL, 10u, 1024u, ULMK_CAP_NONE);
+	CHECK("peer", peer != ULMK_TID_INVALID);
+	rc = ulmk_mem_grant((void *)page, 256u, peer,
+			    ULMK_PERM_READ | ULMK_PERM_WRITE);
+	CHECK("grant", rc == ULMK_OK);
+
+	ulmk_notif_signal(g_done, 0x1u);
+	bits = 0u;
+	ulmk_notif_wait(g_done, 0x2u, &bits);
+	CHECK("peer_read", g_peer_read_ok);
+	CHECK("peer_wrote", g_peer_wrote);
+	CHECK("owner_sees", page[0] == MAGIC_PEER);
+```
+
+The peer waits for the handoff bit, checks the owner's pattern, overwrites
+the same word and signals completion:
+
+<!-- example: tests/sdk_suite/mem_grant/root_thread.c#peer-write -->
+```c
+static void peer_entry(void *arg)
+{
+	uint32_t bits = 0u;
+
+	(void)arg;
+	ulmk_notif_wait(g_done, 0x1u, &bits);
+	if (g_shared) {
+		g_peer_saw = g_shared[0];
+		g_peer_read_ok = (g_peer_saw == MAGIC_OWNER);
+		g_shared[0] = MAGIC_PEER;
+		g_peer_wrote = 1;
+	}
+	ulmk_notif_signal(g_done, 0x2u);
+	ulmk_thread_exit();
+}
+```
 
 | Stage | Owner | Peer |
 |---|---|---|

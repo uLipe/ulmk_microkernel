@@ -44,17 +44,62 @@ mem_isolation: PASS
 
 ## Leia o teste como um protocolo
 
-Em `tests/sdk_suite/mem_isolation/root_thread.c`, `supervisor` mapeia
-128 bytes, escreve o padrão `0xA5A5A5A5` e o lê de volta. Em outra área de
-64 bytes, concede leitura a `grant_reader`, criada sem herdar áreas.
-São dois controles: a memória funciona e a autorização explícita funciona.
+`supervisor` mapeia 128 bytes, escreve o padrão `0xA5A5A5A5` e o lê de
+volta. Em outra área de 64 bytes, concede leitura a `grant_reader`, criada
+sem herdar áreas. São dois controles: a memória funciona e a autorização
+explícita funciona.
 
-Agora siga `probe_run` e `addr_trigger`. O supervisor libera a tentativa com
-`BIT_GO`; a outra thread anuncia `BIT_ARMED` imediatamente antes da leitura.
-Só quem passa pela leitura pode sinalizar `BIT_ALIVE`. Depois do anúncio, o
-supervisor espera até 200 ms por esse último bit. O resultado esperado nos
-casos negativos é `ULMK_ETIMEOUT`. É evidência indireta, não um diagnóstico
-da causa exata da exceção.
+A thread da sonda anuncia que vai tocar o endereço e depois o lê. Só quem
+passa pela leitura pode sinalizar `BIT_ALIVE`:
+
+<!-- example: tests/sdk_suite/mem_isolation/root_thread.c#probe-read -->
+```c
+static void addr_trigger(void *arg)
+{
+	volatile uint32_t val;
+	uint32_t          bits = 0u;
+
+	(void)arg;
+	ulmk_notif_wait(g_sync, BIT_GO, &bits);
+	ulmk_notif_signal(g_sync, BIT_ARMED);
+	val = *g_probe_addr;
+	(void)val;
+	ulmk_notif_signal(g_sync, BIT_ALIVE);
+	ulmk_thread_exit();
+}
+```
+
+O supervisor libera a tentativa com `BIT_GO` e trata a falta de recibo
+como sucesso nos casos negativos:
+
+<!-- example: tests/sdk_suite/mem_isolation/root_thread.c#probe-witness -->
+```c
+	ulmk_notif_signal(g_sync, BIT_GO);
+	if (ulmk_notif_wait(g_sync, BIT_ARMED, &bits) != ULMK_OK) {
+		sdk_puts("mem_isolation: FAIL arm ");
+		sdk_puts(label);
+		sdk_puts("\n");
+		return 0;
+	}
+
+	bits = 0u;
+	if (ulmk_notif_wait_timeout(g_sync, BIT_ALIVE, &bits,
+				    PROBE_MS) == ULMK_ETIMEOUT) {
+		sdk_puts("mem_isolation: ");
+		sdk_puts(label);
+		sdk_puts(" PASS\n");
+		return 1;
+	}
+
+	sdk_puts("mem_isolation: FAIL ");
+	sdk_puts(label);
+	sdk_puts(" (access allowed)\n");
+	return 0;
+```
+
+Depois de `BIT_ARMED`, espera até 200 ms por `BIT_ALIVE`. O resultado
+esperado é `ULMK_ETIMEOUT`. É evidência indireta, não um diagnóstico da
+causa exata da exceção.
 
 No cenário 3, a área foi herdada e depois liberada pelo dono. No 6, nunca
 foi herdada. A mesma ausência de confirmação tem histórias diferentes.

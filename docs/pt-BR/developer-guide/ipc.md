@@ -6,7 +6,7 @@ O cliente quer uma leitura. Suponha que o protocolo use `label = 0x42`
 para o pedido e coloque o canal `3` em `words[0]`. Uma resposta de sucesso
 traz `label = 0xA11` e a amostra em `words[0]`. O kernel desconhece esses
 rótulos. Ele põe as duas threads em contato e transporta uma
-[`ulmk_msg_t`](../../../include/ulmk/microkernel.h): um rótulo de 32 bits
+`ulmk_msg_t`: um rótulo de 32 bits
 e seis palavras de 32 bits. Cabe ao servidor validar a operação e o canal.
 
 `ulmk_ep_call(ep, &msg)` usa o **mesmo buffer** para o pedido e a resposta.
@@ -21,7 +21,7 @@ O sucesso do transporte não garante que a conversão deu certo.
 
 Um endpoint é um ponto de encontro (rendezvous), não uma caixa postal com
 cópias independentes de mensagens. Chamadas com e sem prazo usam `call_endpoint` em
-[ep.c](../../../kernel/ipc/ep.c). A função registra no TCB do cliente o
+`ep.c`. A função registra no TCB do cliente o
 motivo `UL_BLOCKED_IPC_CALL`, o endpoint e o endereço do buffer. Acompanhe
 as duas ordens de chegada:
 
@@ -70,7 +70,7 @@ limite de latência para cadeias de serviços.
 restaura a prioridade do servidor, escreve a resposta pelo ponteiro salvo
 do cliente, cancela o temporizador e enfileira o cliente. Na saída da
 trap, o cliente já pode tomar a CPU do servidor. O
-[exemplo de PI do SDK](../../../tests/sdk_suite/ipc_pi/root_thread.c)
+exemplo de PI do SDK
 confere a prioridade 10 durante o atendimento e 100 depois da resposta.
 
 Quando o servidor atende um pedido por vez, `ulmk_ep_reply_recv` combina a
@@ -78,20 +78,20 @@ resposta e a próxima recepção em uma trap. Se também precisar reagir a
 eventos espontâneos, `ulmk_ep_recv_or_notif` consulta os bits pendentes da
 máscara antes dos clientes na fila. Sem nenhum dos dois, registra ambas
 as esperas. Uma mensagem remove o registro na notificação;
-[`notif_signal_impl`](../../../kernel/notif/notif.c) remove o nó do
+`notif_signal_impl` remove o nó do
 endpoint se o sinal chegar primeiro. Só um caminho fornece o resultado.
 
 ## Quando a resposta não chega
 
-* Uma [chamada com prazo](../../../tests/sdk_suite/ipc_timeout/root_thread.c)
+* Uma chamada com prazo
   pode expirar mesmo depois da entrega. `ep_call_timeout_cb` libera o
   cliente, mas não desfaz o trabalho do dispositivo. Uma resposta tardia
   não conclui a chamada de quem já não espera. Use um número de sequência
   no protocolo antes de repetir uma operação com efeitos colaterais.
 * `ep_destroy_impl` acorda com `ULMK_EINVAL` as threads **ainda na fila**.
   Um pedido já aceito é outro caso. Quando o servidor é
-  [morto durante o atendimento](../../../tests/sdk_suite/kill_rendezvous/root_thread.c),
-  [`detach_waiter`](../../../kernel/thread/thread.c) pode acordar o cliente
+  morto durante o atendimento,
+  `detach_waiter` pode acordar o cliente
   bloqueado com `ULMK_ESRCH`.
 * Hoje, `ep_grant_impl` verifica se existem o endpoint e o destinatário;
   não instala uma lista de acesso por cliente. O sucesso da concessão não
@@ -99,5 +99,11 @@ endpoint se o sinal chegar primeiro. Só um caminho fornece o resultado.
 
 Em [SMP](../../smp_spec.pt-BR.md), a CPU0 ordena o encontro e as filas de
 espera. O servidor continua executando em sua própria CPU.
+
+## Referência
+
+- API: [microkernel.h](../../../include/ulmk/microkernel.h)
+- Kernel: [ep.c](../../../kernel/ipc/ep.c) · [notif.c](../../../kernel/notif/notif.c) · [thread.c](../../../kernel/thread/thread.c)
+- SDK: [ipc_pi](../../../tests/sdk_suite/ipc_pi/root_thread.c) · [ipc_timeout](../../../tests/sdk_suite/ipc_timeout/root_thread.c) · [kill_rendezvous](../../../tests/sdk_suite/kill_rendezvous/root_thread.c)
 
 [Guia](index.md) · A seguir: [Da interrupção ao driver](irq.md)

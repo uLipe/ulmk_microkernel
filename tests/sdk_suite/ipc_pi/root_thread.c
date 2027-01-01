@@ -39,11 +39,13 @@ static void server_entry(void *arg)
 	uint32_t   bits = 0u;
 
 	(void)arg;
+	/* doc:start receive-reply */
 	if (ulmk_ep_recv(g_ep, &m, &sender) != ULMK_OK)
 		ulmk_thread_exit();
 	g_prio_during = ulmk_thread_priority_get(ulmk_thread_self());
 	m.label = 0xA11u;
 	(void)ulmk_ep_reply(sender, &m);
+	/* doc:end receive-reply */
 	ulmk_notif_wait(g_sync, BIT_SRV_HOLD, &bits);
 	ulmk_thread_exit();
 }
@@ -55,8 +57,10 @@ static void client_entry(void *arg)
 
 	(void)arg;
 	ulmk_notif_wait(g_sync, BIT_GO, &bits);
+	/* doc:start call */
 	m.label = 0x42u;
 	g_call_ok = (ulmk_ep_call(g_ep, &m) == ULMK_OK && m.label == 0xA11u);
+	/* doc:end call */
 	ulmk_notif_signal(g_sync, BIT_CLIENT_DONE);
 	ulmk_thread_exit();
 }

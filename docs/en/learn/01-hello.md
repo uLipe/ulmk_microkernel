@@ -31,7 +31,8 @@ python3 tools/dev.py build qemu
 echo $?
 ```
 
-Look for `ulmk: hello from userspace — hello world!` among the boot messages.
+The build produces `../build/ulipe-tricore-qemu_tc3xx/ulmk`. Look for
+`ulmk: hello from userspace — hello world!` among the boot messages.
 The shell should return on its own and `echo $?` should print `0`. The
 sentence shows that we reached the write; returning to the shell without
 intervention also tests the exit path. If you have to stop QEMU, the second
@@ -42,6 +43,48 @@ part hasn't been demonstrated.
 [Transcript](../../assets/animations/01-hello.txt) · Recorded excerpt with edited pauses.
 
 ## Follow the message through the code
+
+Here is the root thread already linked into the image:
+
+<!-- example: components/hello_world/src/root_thread.c#boot-hello -->
+```c
+void ulmk_root_thread(const ulmk_boot_info_t *info)
+{
+	board_services_init(info);
+	hello_world_init(info);
+#if ULMK_CONFIG_SIM_EXIT
+	hello_world_wait();
+	ulmk_board_sim_exit(0);
+#endif
+	ulmk_thread_exit();
+}
+```
+
+The task and root share one notification:
+
+<!-- example: components/hello_world/src/hello_world.c#greeting -->
+```c
+#define HELLO_DONE_BIT	(1u << 0)
+
+static ULMK_PRIVATE ulmk_notif_t g_done;
+
+static void hello_entry(void *arg)
+{
+	(void)arg;
+
+	board_console_puts("ulmk: hello from userspace — hello world!\n");
+	(void)ulmk_notif_signal(g_done, HELLO_DONE_BIT);
+	ulmk_thread_exit();
+}
+
+void hello_world_wait(void)
+{
+	uint32_t bits;
+
+	if (g_done != ULMK_NOTIF_INVALID)
+		(void)ulmk_notif_wait(g_done, HELLO_DONE_BIT, &bits);
+}
+```
 
 1. In `components/hello_world/src/root_thread.c`, `ulmk_root_thread(info)`
    calls `board_services_init(info)` before `hello_world_init(info)`.
@@ -56,20 +99,30 @@ part hasn't been demonstrated.
 4. With `ULMK_CONFIG_SIM_EXIT`, root waits for that bit in `hello_world_wait()`
    before calling `ulmk_board_sim_exit(0)`. The bit records an event even if
    it's already pending when the wait starts. Exiting one thread and stopping
-   the simulator are different operations.
+   the simulator are different operations. The demo assumes successful
+   creation and signaling. If the console stays silent, even status 0 isn't
+   sufficient: the wait skips an invalid notification.
 
 ## Exercise: change machines
 
 **Hypothesis.** Changing the console device preserves the sentence and clean
 exit because the component depends on a board service.
 
-**Procedure.** Repeat both Python commands, appending
-`--board boards/qemu_mps2_an505` to each. This is an ARMv8-M machine. Check
-the exit status immediately after the run.
+**Procedure.** Leave the source unchanged. Select ARMv8-M for both steps:
 
-**Check.** Compare the sentence and the `0`, not the boot banners. Locate
-the common `board_console_puts` call and explain why the task doesn't need
-to identify the architecture.
+```sh
+python3 tools/dev.py build --board boards/qemu_mps2_an505 --clean --no-components --component hello_world
+python3 tools/dev.py build qemu --board boards/qemu_mps2_an505
+echo $?
+```
+
+**Check.** Compare the sentence and the `0`, not the boot banners. Both
+images call `board_console_puts`; the selected board supplies the service.
+
+## Reference
+
+[Root](../../../components/hello_world/src/root_thread.c) ·
+[Task and notification](../../../components/hello_world/src/hello_world.c)
 
 Read more in the [user guide](../user-guide/index.md) and
 [component specification](../../component_spec.md).

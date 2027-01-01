@@ -28,6 +28,7 @@ static void check(const char *name, int ok)
 
 #define CHECK(name, cond) check((name), (cond) ? 1 : 0)
 
+/* doc:start peer-write */
 static void peer_entry(void *arg)
 {
 	uint32_t bits = 0u;
@@ -43,6 +44,7 @@ static void peer_entry(void *arg)
 	ulmk_notif_signal(g_done, 0x2u);
 	ulmk_thread_exit();
 }
+/* doc:end peer-write */
 
 static void idle_dead(void *arg)
 {
@@ -76,6 +78,7 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	if (!sdk_map_ok(page))
 		goto report;
 
+	/* doc:start lend-page */
 	page[0] = MAGIC_OWNER;
 	g_shared = page;
 
@@ -92,6 +95,7 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 	CHECK("peer_read", g_peer_read_ok);
 	CHECK("peer_wrote", g_peer_wrote);
 	CHECK("owner_sees", page[0] == MAGIC_PEER);
+	/* doc:end lend-page */
 
 	CHECK("grant_null",
 	      ulmk_mem_grant(NULL, 256u, peer, ULMK_PERM_READ) != ULMK_OK);

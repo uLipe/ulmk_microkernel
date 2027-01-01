@@ -32,6 +32,7 @@ static void irq_server(void *arg)
 
 	(void)arg;
 
+	/* doc:start irq-delivery */
 	ret = ulmk_irq_bind_hw(UL_IRQ_SRPN, g_irq_notif, 0u,
 			       (uintptr_t)UL_IRQ_SRC_REG);
 	if (ret != ULMK_OK) {
@@ -60,6 +61,7 @@ static void irq_server(void *arg)
 		ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);
 	}
 	sdk_puts("irq_sw: basic delivery PASS\n");
+	/* doc:end irq-delivery */
 
 	ulmk_irq_disable(UL_IRQ_SRPN);
 	ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);

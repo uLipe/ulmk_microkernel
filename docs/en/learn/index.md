@@ -8,9 +8,9 @@ application with a single task to two systems that cooperate without sharing
 a scheduler.
 
 You should be able to read C functions, pointers and bit masks. You don't
-need to know the kernel internals. In each lesson, read the problem, make a
-prediction, then compare the run with the code. Keep separate notes on what
-the console showed and what you had to infer from the implementation.
+need to know the kernel internals. Start with the supplied programs and recordings.
+Predict the result, run it unchanged and compare your output with the example.
+Keep separate notes on what the console showed and what you inferred.
 
 ## Set up your lab
 
@@ -22,14 +22,20 @@ and QEMU. Building the image for the first time can take a while.
 | Checkouts to place side by side | Lessons that use them |
 |---|---|
 | `ulmk/` | Kernel, built-in examples and SDK suite |
-| `ulmk_apps/` | 03, 05, 09 and 11 |
-| `ulmk_userspace_drivers/` | 06 and 07: TC275 Lite device profiles |
-| `ulmk_boards/` | 06: TC275 Lite board support package and application |
+| `ulmk_apps/` | 03 and the optional `silicon_*` builds in 05, 09 and 11 |
+| `ulmk_userspace_drivers/` | 06; TC275 Lite variants in 03 and 07; `silicon_*` in 05, 09 and 11 |
+| `ulmk_boards/` | 06 and the optional TC275 Lite builds in 03, 05, 07, 09 and 11 |
 | `ulmk_assymetric/` | 10: two firmware images in QEMU |
 
 Use compatible revisions. Paths such as `../ulmk_apps/` start at `ulmk/`.
-If you don't have a board, follow the recording in lesson 06 and do the
-exercise on paper. The other ten experiments use emulation.
+In 05, 09 and 11 the `silicon_*` applications require the driver component
+and a board with the `base` profile. If you set `ULMK_EXTERNAL_COMPONENTS`, keep
+`ulmk_userspace_drivers` in that list or unset the variable to use the default.
+The SDK experiments in 05, 07 and 09 only need `ulmk/`.
+
+No kit? Run 01–05 and 07–10 in QEMU, trace the LEDs on paper in 06 and
+use the recorded measurements in 11. For any TC275 build install the
+TC27D headers as described in [lesson 06](06-led.md). Building doesn't flash the kit.
 
 ## Course map
 
@@ -51,9 +57,13 @@ exercise on paper. The other ten experiments use emulation.
 
 - `build qemu` can reuse the last executable for the board. Build the specified
   component first. Each demo provides its own root thread.
-- `tests e2e` builds an SDK client; `tests silicon` can also run validation
-  applications in QEMU. Run one case at a time: `dev.py tests` stops other
-  containers based on the same image before starting.
+- `tests e2e` builds `tests/sdk_suite/<case>/<case>.elf` from the supplied
+  client. `tests silicon` targets QEMU but can't supply missing board services.
+  Expect exit status 0 for a passing case. Run variants in sequence: another
+  build for the same case can overwrite the executable.
+- The C excerpts are already in the programs. Don't paste them into a new
+  project. For an optional edit, save the original line, change only the
+  named file, rerun the command and put the line back before moving on.
 - Check the case name and individual steps before reading the summary.
   `PASS` covers the checks that ran; `SKIP` supplies no evidence. A periodic
   demo can be working correctly without ever printing `PASS`.

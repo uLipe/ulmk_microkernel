@@ -20,9 +20,9 @@ Conhecer o endereço base não resolve nenhuma questão de permissão.
 
 ## Dê ao servidor o que ele precisa
 
-Nas placas com descoberta de recursos, [`ulmk_kern_main`](../../../kernel/kernel_main.c)
+Nas placas com descoberta de recursos, `ulmk_kern_main`
 copia a máscara de recursos do boot para a raiz. Em
-[microkernel.h](../../../include/ulmk/microkernel.h), `ulmk_boot_resource(info, id)`
+`microkernel.h`, `ulmk_boot_resource(info, id)`
 confere se o ID está na máscara antes de devolver o descritor. A placa
 atribui IDs estáveis de 0 a 63; pode haver lacunas na tabela. O descritor
 não é um mapeamento.
@@ -33,7 +33,7 @@ No exemplo, a raiz seleciona os IDs do dispositivo e de `USER_HEAP` em
 linha. Cria o servidor com privilégio de driver. Um cliente que só recebe
 uma concessão do heap pode começar com `ULMK_CAP_NONE` e máscara vazia.
 
-Leia [`ulmk_kern_thread_spawn`](../../../kernel/thread/thread.c) com atenção:
+Leia `ulmk_kern_thread_spawn` com atenção:
 
 * `caps = 0` significa `ULMK_CAP_INHERIT`. Com a máscara de recursos vazia,
   a thread herda as capabilities, os IDs e as áreas da criadora, exceto
@@ -49,7 +49,7 @@ Leia [`ulmk_kern_thread_spawn`](../../../kernel/thread/thread.c) com atenção:
 ## Transforme a autorização em uma área
 
 `ulmk_mem_map_resource(id, perms)` recebe um ID, não uma máscara de bits.
-[`physical_area`](../../../kernel/mem/mem.c) verifica se o recurso foi
+`physical_area` verifica se o recurso foi
 delegado e qual é seu tipo. MMIO exige privilégio de driver e
 `ULMK_CAP_MAP_PERIPH`; memória física compartilhada exige `ULMK_CAP_MAP_SHARED`.
 Um mapeamento por endereço precisa caber inteiro em um único recurso
@@ -58,7 +58,7 @@ escrita e não aceitam execução. O wrapper público devolve `NULL` em caso
 de falha.
 
 `USER_HEAP` é diferente: o kernel não permite mapear o banco inteiro por ID.
-Para `ulmk_malloc(256)`, o [alocador em espaço de usuário](../../../components/ulmk_heap/heap.c)
+Para `ulmk_malloc(256)`, o alocador em espaço de usuário
 arredonda o tamanho para a granularidade da arquitetura e propõe uma faixa
 explícita. `claim_area` confere a delegação do banco, os limites e o
 alinhamento; `claim_range` reserva as unidades em um mapa de bits. Duas
@@ -66,7 +66,7 @@ threads podem propor o mesmo endereço, mas só uma consegue reservá-lo.
 Com `ULMK_ENOSPC`, o alocador tenta outra posição. Sem o banco, a alocação
 devolve `NULL`.
 
-[`ulmk_area_insert`](../../../kernel/mem/area.c) impede sobreposição entre
+`ulmk_area_insert` impede sobreposição entre
 áreas da mesma thread. Nos portes que informam o endereço da falha,
 `ulmk_kern_mem_fault` confere o acesso e carrega uma janela calculada por
 `ulmk_area_window`. O arredondamento nunca pode avançar sobre a alocação
@@ -96,14 +96,21 @@ liberação para o servidor saber quando o cliente terminou a leitura.
 * O encerramento da thread é diferente. `ulmk_area_set_release` remove as
   áreas da thread que sai sem revogar as descendentes. O bloco continua
   vivo até desaparecer a última referência.
-* Antes da reutilização, [`mem_settle`](../../../kernel/mem/mem.c) aguarda,
+* Antes da reutilização, `mem_settle` aguarda,
   sem segurar o lock de áreas, que as CPUs afetadas invalidem as janelas
   ativas. Só então `release_claim` pode zerar o bloco sem referências e
   liberar os bits da reserva.
 
-Compare a [alocação no heap](../../../tests/sdk_suite/mem_heap/root_thread.c)
-e a [revogação remota](../../../tests/sdk_suite/smp_mem_shootdown/root_thread.c).
+Compare a alocação no heap
+e a revogação remota.
 A distinção essencial é entre remover um registro e garantir que nenhuma
 CPU ainda consiga usar o acesso antigo.
+
+## Referência
+
+- Kernel: [kernel_main.c](../../../kernel/kernel_main.c) · [thread.c](../../../kernel/thread/thread.c) · [mem.c](../../../kernel/mem/mem.c) · [area.c](../../../kernel/mem/area.c)
+- API: [microkernel.h](../../../include/ulmk/microkernel.h)
+- Espaço de usuário: [heap.c](../../../components/ulmk_heap/heap.c)
+- SDK: [mem_heap](../../../tests/sdk_suite/mem_heap/root_thread.c) · [smp_mem_shootdown](../../../tests/sdk_suite/smp_mem_shootdown/root_thread.c)
 
 [Guia](index.md) · Continue com [responsabilidades e medições em SMP](../../smp_spec.pt-BR.md)

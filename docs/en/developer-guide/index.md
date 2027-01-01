@@ -43,16 +43,33 @@ An example layout. The services and memory regions depend on the configuration.
 Keep three questions next to each trace: **whose state changes, who may
 change it, and when can the change be observed?** A thread control block
 (TCB) records the thread's state even when its CPU is running someone else.
-Compare the [TCB fields](../../../kernel/include/ulmk_thread_internal.h)
-with the [per-CPU fields](../../../kernel/include/ulmk_percpu.h). In
-particular, the thread waiting for a result need not be `current` on the
-CPU producing it.
+For example, when a server blocks, its TCB retains the address of the
+output buffer. The CPU's `current` changes to the next running thread.
+Writing a result to `current` instead of the waiter would target the
+wrong thread.
 
 For the contract visible to applications, use the [user guide](../user-guide/index.md)
 and [public API](../../api_spec.md). For a new port, start at the
 [architecture boundary](../../arch_api_spec.md) and the
 [porting guide](../porting/index.md). Register layouts and controller
 programming belong there; they do not determine what a successful call means.
+
+## Reproduce the transitions
+
+With the [development environment](../getting-started/index.md) ready, run
+these independent SDK programs from `ulmk/` on the host. The runner uses
+the dev container and stops other containers using the same image.
+
+```bash
+for case_name in notif_timeout sched_order preempt thread_lifecycle ipc_pi irq_stress cap_neg; do
+    python3 tools/dev.py tests e2e --board boards/qemu_riscv_virt \
+        --test "sdk_suite/$case_name" || break
+done
+```
+
+Expect `<case_name>: PASS` for each. Each chapter explains the intermediate
+checks. These programs isolate one transition at a time; none measures
+the end-to-end latency of the illustrative sampling service.
 
 ## Reviewing a change across layers
 
@@ -78,5 +95,9 @@ board inventory. Use `--native-build DIR` for a kernel without drivers.
 Errors block the check. Notes flag code to review, not mandatory rewrites.
 The checker inspects direct includes and source tokens, not expanded macros
 or indirect calls.
+
+## Reference
+
+- Kernel: [ulmk_thread_internal.h](../../../kernel/include/ulmk_thread_internal.h) · [ulmk_percpu.h](../../../kernel/include/ulmk_percpu.h)
 
 Start with [the server's wait](syscall.md) or return to the [overview](../overview/index.md).

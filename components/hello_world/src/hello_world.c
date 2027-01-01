@@ -26,6 +26,7 @@
  * component. */
 void board_console_puts(const char *s);
 
+/* doc:start greeting */
 #define HELLO_DONE_BIT	(1u << 0)
 
 static ULMK_PRIVATE ulmk_notif_t g_done;
@@ -46,7 +47,9 @@ void hello_world_wait(void)
 	if (g_done != ULMK_NOTIF_INVALID)
 		(void)ulmk_notif_wait(g_done, HELLO_DONE_BIT, &bits);
 }
+/* doc:end greeting */
 
+/* doc:start spawn-hello */
 ulmk_tid_t hello_world_init(const ulmk_boot_info_t *info)
 {
 	ulmk_thread_attr_t attr = {0};
@@ -71,3 +74,4 @@ ulmk_tid_t hello_world_init(const ulmk_boot_info_t *info)
 	tid = ulmk_thread_create(&attr);
 	return tid;
 }
+/* doc:end spawn-hello */

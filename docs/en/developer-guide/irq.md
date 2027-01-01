@@ -33,11 +33,27 @@ notification and device state associated with that instance.
    using `ulmk_notif_wait` or the [timed variant](syscall.md). Passing
    the index 0 as a mask would match nothing.
 
-In [irq.c](../../../kernel/irq/irq.c), `ulmk_kern_irq_bind` rejects a
+The SDK helper used by `irq_stress` binds one line and enables it only
+after the bind succeeds:
+
+<!-- example: tests/sdk_suite/irq_stress/root_thread.c#bind-line -->
+```c
+static int bind_enable(uint8_t srpn, ulmk_notif_t n, uintptr_t src)
+{
+	int rc;
+
+	rc = ulmk_irq_bind_hw(srpn, n, IRQ_BIT_IDX, src);
+	if (rc != ULMK_OK)
+		return rc;
+	return ulmk_irq_enable(srpn);
+}
+```
+
+In `irq.c`, `ulmk_kern_irq_bind` rejects a
 duplicate line, line zero or a bit above 31 with `ULMK_EINVAL`. A full
 binding table returns `ULMK_ENOSPC`. Binding creates a disabled entry;
 enabling is a separate decision. When the board needs an extra routing
-stage, the kernel invokes the [board hook](../../../include/ulmk/board.h)
+stage, the kernel invokes the board hook
 at bind time. The client never programs the interrupt controller.
 
 ## What the interrupt actually delivers
@@ -48,7 +64,7 @@ masks the source **before** signalling. A level-triggered device might
 otherwise request another interrupt immediately on every return, leaving
 the server no opportunity to remove the cause.
 
-[`notif_signal_impl`](../../../kernel/notif/notif.c) ORs the bit into
+`notif_signal_impl` ORs the bit into
 the pending word. If the conversion finished before the wait, the bit
 stays there for the server. If the server is already waiting, the kernel
 consumes the matching bits, fills its output, cancels any timeout and
@@ -75,7 +91,7 @@ the cause still asserted can instead produce repeated interrupts. A
 timeout is neither an ACK nor proof that the device stopped: resolve the
 outstanding operation before assigning a later event to a new request.
 Compare the ready/wait/ack handshake in the
-[SDK IRQ stress case](../../../tests/sdk_suite/irq_stress/root_thread.c).
+SDK IRQ stress case.
 
 ## The narrow exception: attach
 
@@ -88,6 +104,12 @@ Returning `true` asks the kernel to acknowledge and signal; `false` leaves
 acknowledgement and rearming to the callback and sends no signal.
 Keep the actual service in the worker. `ulmk_irq_detach` tears down an
 attach binding and its owned notification, not an ordinary bind. See the
-[SDK attach case](../../../tests/sdk_suite/irq_attach/root_thread.c).
+SDK attach case.
+
+## Reference
+
+- Kernel: [irq.c](../../../kernel/irq/irq.c) · [notif.c](../../../kernel/notif/notif.c)
+- API: [board.h](../../../include/ulmk/board.h)
+- SDK: [irq_stress](../../../tests/sdk_suite/irq_stress/root_thread.c) · [irq_attach](../../../tests/sdk_suite/irq_attach/root_thread.c)
 
 [Guide](index.md) · Next: [Delegation and isolation](memory.md)

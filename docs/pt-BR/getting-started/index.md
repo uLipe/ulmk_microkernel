@@ -36,7 +36,7 @@ git clone git@github.com:uLipe/ulmk_microkernel.git ulmk
 cd ulmk
 ```
 
-O [script `dev.py`](../../../tools/dev.py) prepara o ambiente de compilação
+O script `dev.py` prepara o ambiente de compilação
 automaticamente. No primeiro uso, ele precisa de internet e pode levar de
 20 a 30 minutos para montar a imagem Docker. Depois, reutiliza essa imagem.
 O contêiner já traz CMake, Ninja, os compiladores e o simulador QEMU. Você
@@ -55,7 +55,7 @@ O primeiro comando compila apenas o exemplo `hello_world` com o kernel e o
 suporte da placa virtual. Quando aparecer `Build OK`, o firmware estará em
 `../build/ulipe-riscv-qemu_riscv_virt/ulmk` no seu computador, fora da pasta
 do repositório. O segundo comando executa esse arquivo no QEMU. Confira se
-o banner de inicialização mostra `Board : qemu_riscv_virt`. Depois, procure
+o campo `Board` do banner mostra `qemu_riscv_virt`. Depois, procure
 estas três linhas entre as mensagens seguintes:
 
 ```text
@@ -70,16 +70,29 @@ ulmk: hello from userspace — hello world!
 
 ## 4. Descubra quem imprimiu a última linha
 
-Em [hello_world.c](../../../components/hello_world/src/hello_world.c), troque
-`hello world!` pelo seu nome na mensagem. Repita **os dois comandos da etapa 3**:
-`build qemu` sozinho reutiliza o executável anterior. As mensagens de
-inicialização continuam iguais. Só a última linha muda.
+A thread inicial (root) inicia os serviços da placa e cria a thread que
+imprime a mensagem. Nesta placa, `ULMK_CONFIG_SIM_EXIT` está habilitado:
 
-A [root thread](../../../components/hello_world/src/root_thread.c) inicializa
-os serviços da placa e cria a thread que imprime a mensagem. Nesta placa,
-ela aguarda um sinal de conclusão antes de encerrar o simulador com código
-de saída 0. É por isso que a última linha aparece mesmo com o encerramento
-automático do programa.
+<!-- example: components/hello_world/src/root_thread.c#boot-hello -->
+```c
+void ulmk_root_thread(const ulmk_boot_info_t *info)
+{
+	board_services_init(info);
+	hello_world_init(info);
+#if ULMK_CONFIG_SIM_EXIT
+	hello_world_wait();
+	ulmk_board_sim_exit(0);
+#endif
+	ulmk_thread_exit();
+}
+```
+
+A root espera um sinal de conclusão antes de encerrar o simulador com código
+de saída 0. Quem imprime é `hello_entry`, que sinaliza a conclusão **depois**
+da chamada ao console. Em `components/hello_world/src/hello_world.c`, troque
+`hello world!` pelo seu nome em `board_console_puts()`. Repita **os dois comandos
+da etapa 3**: `build qemu` sozinho reutiliza o executável anterior. Das três
+linhas acima, só a última deve mudar.
 
 ## Se o resultado for diferente
 
@@ -90,6 +103,11 @@ automático do programa.
 Continue pelas [aulas práticas](../learn/index.md) ou [crie seu próprio componente](../user-guide/index.md).
 Para trocar de placa ou entender como o firmware é gerado, consulte o
 [sistema de compilação](../../build_system_spec.pt-BR.md).
+
+## Referência
+
+- Build: [dev.py](../../../tools/dev.py)
+- Espaço de usuário: [hello_world.c](../../../components/hello_world/src/hello_world.c) · [root_thread.c](../../../components/hello_world/src/root_thread.c)
 
 ---
 

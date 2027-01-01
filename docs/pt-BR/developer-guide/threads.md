@@ -20,7 +20,7 @@ explica tanto a aparente paralisação quanto a troca de contexto.
 
 ## Antes da primeira instrução
 
-Após a etapa inicial do boot, [`ulmk_kern_main`](../../../kernel/kernel_main.c)
+Após a etapa inicial do boot, `ulmk_kern_main`
 instala `ulmk_bitmap_rt_class`, prepara uma thread ociosa (`idle`) por CPU
 com prioridade 255 e cria a raiz na CPU0. A raiz é a primeira thread de
 usuário, com privilégio de driver e todas as capabilities. O kernel ativa
@@ -28,9 +28,9 @@ o primeiro contexto com `ulmk_sched_start`; a raiz define a política do
 sistema em `ulmk_root_thread(info)`.
 
 A raiz inicializa o endpoint do driver e cria o servidor com
-[`ulmk_thread_create`](../../../include/ulmk/microkernel.h). Acompanhe
-`ULMK_SYS_THREAD_SPAWN` desde o [roteador](../../../kernel/syscall/syscall_router.c)
-até [`ulmk_kern_thread_spawn`](../../../kernel/thread/thread.c):
+`ulmk_thread_create`. Acompanhe
+`ULMK_SYS_THREAD_SPAWN` desde o roteador
+até `ulmk_kern_thread_spawn`:
 
 1. O roteador exige privilégio de driver e `ULMK_CAP_SPAWN`. Em caso de
    recusa, devolve `ULMK_EPERM` codificado na palavra do TID. Verifique
@@ -55,7 +55,7 @@ o servidor e bloqueia. Agora o servidor de prioridade 100 pode executar,
 receber o pedido e esperar pelo dispositivo. Se ninguém mais estiver pronto,
 entra a `idle`. Ela aguarda interrupções; nunca escolhe a próxima thread.
 
-Leia [bitmap_rt.c](../../../kernel/sched/bitmap_rt.c) como um conjunto de
+Leia `bitmap_rt.c` como um conjunto de
 filas FIFO. A prioridade 100 fica no grupo 3, posição 4, pois
 `100 = 3 × 32 + 4`. Um bit do resumo indica que o grupo 3 não está vazio.
 Outro mapa de bits identifica as prioridades ativas no grupo.
@@ -67,7 +67,7 @@ Outro mapa de bits identifica as prioridades ativas no grupo.
 ## Acordar não é trocar de contexto
 
 Quando a amostra chega, `ulmk_sched_enqueue` em
-[sched.c](../../../kernel/sched/sched.c) disponibiliza o trabalho à CPU
+`sched.c` disponibiliza o trabalho à CPU
 de afinidade. Na CPU local, pode marcar `needs_resched`; para outra CPU,
 publica um pedido para acordar a thread e envia uma interrupção entre
 processadores (IPI). Nenhuma das operações passa o controle direto ao driver.
@@ -100,9 +100,15 @@ o próprio contexto. Por isso, `ulmk_kern_exit` marca a thread como `DEAD`
 e adia a limpeza. Veja em `sched_reap_dead` e `ulmk_thread_free` por que
 encerrar e liberar são eventos distintos.
 
-Compare os casos de [ciclo de vida](../../../tests/sdk_suite/thread_lifecycle/root_thread.c)
-e [ordem de escalonamento](../../../tests/sdk_suite/sched_order/root_thread.c)
+Compare os casos de ciclo de vida
+e ordem de escalonamento
 do SDK. Para entender por que o servidor de prioridade 100 pode executar
 com prioridade 10, acompanhe a mensagem.
+
+## Referência
+
+- Kernel: [kernel_main.c](../../../kernel/kernel_main.c) · [syscall_router.c](../../../kernel/syscall/syscall_router.c) · [thread.c](../../../kernel/thread/thread.c) · [bitmap_rt.c](../../../kernel/sched/bitmap_rt.c) · [sched.c](../../../kernel/sched/sched.c)
+- API: [microkernel.h](../../../include/ulmk/microkernel.h)
+- SDK: [thread_lifecycle](../../../tests/sdk_suite/thread_lifecycle/root_thread.c) · [sched_order](../../../tests/sdk_suite/sched_order/root_thread.c)
 
 [Guia](index.md) · A seguir: [Uma mensagem e uma prioridade emprestada](ipc.md)

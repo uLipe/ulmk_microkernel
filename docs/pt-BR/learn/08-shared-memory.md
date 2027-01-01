@@ -36,8 +36,50 @@ visível para o dono.
 
 ## Acompanhe a primeira palavra
 
-Em `tests/sdk_suite/mem_grant/root_thread.c`, leia `ulmk_root_thread` e
-`peer_entry` em paralelo:
+O dono mapeia o bloco, grava a primeira palavra e concede à outra thread
+leitura e escrita. A concessão é o único caminho de entrada:
+
+<!-- example: tests/sdk_suite/mem_grant/root_thread.c#lend-page -->
+```c
+	page[0] = MAGIC_OWNER;
+	g_shared = page;
+
+	/* No inherited areas: the grant is the peer's only way in. */
+	peer = sdk_spawn("peer", peer_entry, NULL, 10u, 1024u, ULMK_CAP_NONE);
+	CHECK("peer", peer != ULMK_TID_INVALID);
+	rc = ulmk_mem_grant((void *)page, 256u, peer,
+			    ULMK_PERM_READ | ULMK_PERM_WRITE);
+	CHECK("grant", rc == ULMK_OK);
+
+	ulmk_notif_signal(g_done, 0x1u);
+	bits = 0u;
+	ulmk_notif_wait(g_done, 0x2u, &bits);
+	CHECK("peer_read", g_peer_read_ok);
+	CHECK("peer_wrote", g_peer_wrote);
+	CHECK("owner_sees", page[0] == MAGIC_PEER);
+```
+
+A outra thread espera o bit de entrega, confere o padrão do dono, sobrescreve
+a mesma palavra e sinaliza o fim:
+
+<!-- example: tests/sdk_suite/mem_grant/root_thread.c#peer-write -->
+```c
+static void peer_entry(void *arg)
+{
+	uint32_t bits = 0u;
+
+	(void)arg;
+	ulmk_notif_wait(g_done, 0x1u, &bits);
+	if (g_shared) {
+		g_peer_saw = g_shared[0];
+		g_peer_read_ok = (g_peer_saw == MAGIC_OWNER);
+		g_shared[0] = MAGIC_PEER;
+		g_peer_wrote = 1;
+	}
+	ulmk_notif_signal(g_done, 0x2u);
+	ulmk_thread_exit();
+}
+```
 
 | Momento | Dono | Outra thread |
 |---|---|---|

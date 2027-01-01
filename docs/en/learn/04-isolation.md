@@ -44,18 +44,62 @@ mem_isolation: PASS
 
 ## Read the test as a protocol
 
-In `tests/sdk_suite/mem_isolation/root_thread.c`, `supervisor` maps
-128 bytes, writes the pattern `0xA5A5A5A5` and reads it back. In a separate
-64-byte area, it grants read access to `grant_reader`, created without
-inheriting areas. These are two controls: memory works and explicit
-authorization works.
+`supervisor` maps 128 bytes, writes the pattern `0xA5A5A5A5` and reads it
+back. In a separate 64-byte area, it grants read access to `grant_reader`,
+created without inheriting areas. These are two controls: memory works and
+explicit authorization works.
 
-Now follow `probe_run` and `addr_trigger`. The supervisor starts the attempt
-with `BIT_GO`; the other thread announces `BIT_ARMED` immediately before the
-read. Only a thread that gets past the read can signal `BIT_ALIVE`. After
-the announcement, the supervisor waits up to 200 ms for that last bit. The
-expected result for negative cases is `ULMK_ETIMEOUT`. This is indirect
-evidence, not a diagnosis of the exact exception.
+The probe thread announces that it is about to touch the address, then
+reads it. Only a thread that gets past the read can signal `BIT_ALIVE`:
+
+<!-- example: tests/sdk_suite/mem_isolation/root_thread.c#probe-read -->
+```c
+static void addr_trigger(void *arg)
+{
+	volatile uint32_t val;
+	uint32_t          bits = 0u;
+
+	(void)arg;
+	ulmk_notif_wait(g_sync, BIT_GO, &bits);
+	ulmk_notif_signal(g_sync, BIT_ARMED);
+	val = *g_probe_addr;
+	(void)val;
+	ulmk_notif_signal(g_sync, BIT_ALIVE);
+	ulmk_thread_exit();
+}
+```
+
+The supervisor starts the attempt with `BIT_GO` and treats a missing
+acknowledgment as success for the negative cases:
+
+<!-- example: tests/sdk_suite/mem_isolation/root_thread.c#probe-witness -->
+```c
+	ulmk_notif_signal(g_sync, BIT_GO);
+	if (ulmk_notif_wait(g_sync, BIT_ARMED, &bits) != ULMK_OK) {
+		sdk_puts("mem_isolation: FAIL arm ");
+		sdk_puts(label);
+		sdk_puts("\n");
+		return 0;
+	}
+
+	bits = 0u;
+	if (ulmk_notif_wait_timeout(g_sync, BIT_ALIVE, &bits,
+				    PROBE_MS) == ULMK_ETIMEOUT) {
+		sdk_puts("mem_isolation: ");
+		sdk_puts(label);
+		sdk_puts(" PASS\n");
+		return 1;
+	}
+
+	sdk_puts("mem_isolation: FAIL ");
+	sdk_puts(label);
+	sdk_puts(" (access allowed)\n");
+	return 0;
+```
+
+After `BIT_ARMED`, it waits up to 200 ms for `BIT_ALIVE`. The expected
+result is `ULMK_ETIMEOUT`. This is indirect evidence, not a diagnosis of
+the exact exception.
 
 In scenario 3, the area was inherited and then released by its owner. In
 scenario 6, it was never inherited. The same missing acknowledgment has

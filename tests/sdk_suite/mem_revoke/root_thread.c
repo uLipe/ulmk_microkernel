@@ -141,12 +141,14 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 
 	CHECK("revoke_foreign",
 	      ulmk_mem_revoke((void *)page, ulmk_thread_self()) != ULMK_OK);
+	/* doc:start revoke-subtree */
 	rc = ulmk_mem_revoke((void *)page, peer);
 	CHECK("revoke", rc == ULMK_OK);
 	rc = ulmk_mem_revoke((void *)page, peer);
 	CHECK("revoke_gone", rc != ULMK_OK);
 	CHECK("revoke_cascade",
 	      ulmk_mem_revoke((void *)page, g_gc) != ULMK_OK);
+	/* doc:end revoke-subtree */
 	CHECK("revoke_null", ulmk_mem_revoke(NULL, peer) != ULMK_OK);
 	CHECK("revoke_bad_tid",
 	      ulmk_mem_revoke((void *)page, ULMK_TID_INVALID) != ULMK_OK);

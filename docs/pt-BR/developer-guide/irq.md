@@ -35,12 +35,28 @@ notificação e o estado do dispositivo associados à instância.
    usando `ulmk_notif_wait` ou a [variante com prazo](syscall.md). Passar
    o índice 0 como máscara não selecionaria bit algum.
 
-Em [irq.c](../../../kernel/irq/irq.c), `ulmk_kern_irq_bind` rejeita com
+O auxiliar do SDK usado por `irq_stress` vincula uma linha e só a habilita
+depois que o vínculo dá certo:
+
+<!-- example: tests/sdk_suite/irq_stress/root_thread.c#bind-line -->
+```c
+static int bind_enable(uint8_t srpn, ulmk_notif_t n, uintptr_t src)
+{
+	int rc;
+
+	rc = ulmk_irq_bind_hw(srpn, n, IRQ_BIT_IDX, src);
+	if (rc != ULMK_OK)
+		return rc;
+	return ulmk_irq_enable(srpn);
+}
+```
+
+Em `irq.c`, `ulmk_kern_irq_bind` rejeita com
 `ULMK_EINVAL` uma linha duplicada, a linha zero ou um índice acima de 31.
 Se a tabela de vínculos estiver cheia, devolve `ULMK_ENOSPC`. O vínculo
 nasce desabilitado; habilitá-lo é uma decisão separada. Se a placa exigir
 uma etapa extra de roteamento, o kernel chama a
-[função da placa](../../../include/ulmk/board.h) ao criar o vínculo. O
+função da placa ao criar o vínculo. O
 cliente nunca programa o controlador de interrupções.
 
 ## O que a interrupção entrega
@@ -51,7 +67,7 @@ a rotina mascara a fonte **antes** de sinalizar. Sem isso, um dispositivo
 que sinaliza por nível poderia pedir outra interrupção a cada retorno,
 sem dar ao servidor a oportunidade de eliminar a causa.
 
-[`notif_signal_impl`](../../../kernel/notif/notif.c) combina o bit com a
+`notif_signal_impl` combina o bit com a
 palavra de pendências por OR. Se a conversão terminou antes da espera,
 o bit fica guardado para o servidor. Se ele já espera, o kernel consome
 os bits de interesse, preenche a saída, cancela um eventual prazo e
@@ -79,7 +95,7 @@ linha com a causa ainda ativa pode gerar interrupções repetidas. Um
 timeout não confirma a IRQ nem prova que o dispositivo parou: resolva a
 operação pendente antes de atribuir um evento tardio a outro pedido.
 Compare a sequência de prontidão, espera e ACK no
-[caso de estresse de IRQ do SDK](../../../tests/sdk_suite/irq_stress/root_thread.c).
+caso de estresse de IRQ do SDK.
 
 ## A exceção restrita: attach
 
@@ -92,6 +108,12 @@ de cache ou rotina do fabricante. Retornar `true` pede ao kernel que confirme
 a interrupção e sinalize; `false` deixa a confirmação e o rearme a cargo do
 callback, sem emitir sinal. O trabalho do serviço fica na thread do driver.
 `ulmk_irq_detach` desfaz o `attach` e destrói sua notificação, não um
-vínculo comum. Veja o [caso de attach do SDK](../../../tests/sdk_suite/irq_attach/root_thread.c).
+vínculo comum. Veja o caso de attach do SDK.
+
+## Referência
+
+- Kernel: [irq.c](../../../kernel/irq/irq.c) · [notif.c](../../../kernel/notif/notif.c)
+- API: [board.h](../../../include/ulmk/board.h)
+- SDK: [irq_stress](../../../tests/sdk_suite/irq_stress/root_thread.c) · [irq_attach](../../../tests/sdk_suite/irq_attach/root_thread.c)
 
 [Guia](index.md) · A seguir: [Delegação e isolamento](memory.md)

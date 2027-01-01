@@ -42,12 +42,43 @@ irq_sw: PASS
 
 ## Duas notificações, dois papéis
 
-Abra `tests/sdk_suite/irq_sw/root_thread.c`.
+A raiz cria `g_irq_notif` para a interrupção e `g_sync_notif` para o
+diálogo do teste. `irq_server` recebe `ULMK_CAP_IRQ`. Ele associa a linha
+lógica 10 ao bit de **índice 0**, habilita a linha e então espera:
 
-1. A raiz cria `g_irq_notif` para a interrupção e `g_sync_notif` para o
-   diálogo do teste. `irq_server` recebe `ULMK_CAP_IRQ`. Com
-   `ulmk_irq_bind_hw` ele associa a linha lógica 10 ao bit de **índice 0**.
-   Depois de `ulmk_irq_enable`, anuncia que está pronto.
+<!-- example: tests/sdk_suite/irq_sw/root_thread.c#irq-delivery -->
+```c
+	ret = ulmk_irq_bind_hw(UL_IRQ_SRPN, g_irq_notif, 0u,
+			       (uintptr_t)UL_IRQ_SRC_REG);
+	if (ret != ULMK_OK) {
+		sdk_puts("irq_sw: bind FAIL\n");
+		g_test_result = 0;
+		ulmk_thread_exit();
+	}
+	if (ulmk_irq_enable(UL_IRQ_SRPN) != ULMK_OK) {
+		sdk_puts("irq_sw: enable FAIL\n");
+		g_test_result = 0;
+		ulmk_thread_exit();
+	}
+
+	ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);
+	sdk_puts("irq_sw: server ready\n");
+
+	for (i = 0; i < ITER_COUNT; i++) {
+		bits = 0u;
+		ret  = ulmk_notif_wait(g_irq_notif, IRQ_BIT, &bits);
+		if (ret < 0 || !(bits & IRQ_BIT)) {
+			g_test_result = 0;
+			ulmk_thread_exit();
+		}
+		ulmk_irq_ack(UL_IRQ_SRPN);
+		g_irq_count++;
+		ulmk_notif_signal(g_sync_notif, BIT_SRV_RDY);
+	}
+	sdk_puts("irq_sw: basic delivery PASS\n");
+```
+
+1. Depois de `ulmk_irq_enable`, o servidor anuncia que está pronto.
 2. `trigger` provoca uma interrupção por rodada. O servidor espera a
    **máscara 1** (`1u << 0`) com `ulmk_notif_wait`, confere o bit, chama
    `ulmk_irq_ack` e sinaliza `BIT_SRV_RDY`. Isso se repete dez vezes.
@@ -65,9 +96,9 @@ fiação de um sensor.
 **Hipótese.** O mecanismo de disparo muda entre placas; as três etapas do
 protocolo permanecem.
 
-**Roteiro.** Acrescente `--board boards/qemu_mps2_an500` ao comando. Em
-`tests/sdk_suite/_common/sdk_irq_trigger.h`, compare `sdk_irq_trigger` nas
-ramificações TriCore e ARM.
+**Roteiro.** Acrescente `--board boards/qemu_mps2_an500` ao comando.
+Mantenha o laço de espera do servidor. Compare só como a função de
+disparo aciona o controlador no TriCore e no ARM.
 
 **Confira.** Procure as mesmas três etapas. No TriCore usa-se SETR do SRC;
 no ARM, STIR do NVIC. Nenhum desses registradores aparece no laço de espera
@@ -80,12 +111,11 @@ gravação trocando `board_blinky` por `gpio_led_notify`. Quando aparecer
 `gpio_led_notify: ready (press Button1)`, pressione e solte Button1.
 Os LEDs devem trocar de estado a cada transição de nível alto para baixo.
 
-Agora abra `../ulmk_boards/tc275_lite/components/gpio_led_notify/src/root_thread.c`.
-A thread abre `/dev/gpio0` uma vez e alterna `board_timer_sleep_us_checked()`
-e `ulmk_gpio_get()`.
-O temporizador a acorda, não a borda no pino. Um pulso inteiro entre duas
-leituras pode passar despercebido. Compare com a IRQ do exercício anterior:
-que informação se perde em cada caso?
+`gpio_led_notify` abre `/dev/gpio0` uma vez e alterna
+`board_timer_sleep_us_checked()` e `ulmk_gpio_get()`. O temporizador a
+acorda, não a borda no pino. Um pulso inteiro entre duas leituras pode
+passar despercebido. Compare com a IRQ do exercício anterior: que
+informação se perde em cada caso?
 
 Veja a [API de interrupções](../../api_spec.pt-BR.md) e a
 [interface de arquitetura](../../arch_api_spec.pt-BR.md).

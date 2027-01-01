@@ -18,22 +18,21 @@ a executar**. Só há um retorno ao espaço de usuário.
 
 ## Atravesse a fronteira
 
-Abra [microkernel.h](../../../include/ulmk/microkernel.h) em
-`ulmk_notif_wait_timeout`. O wrapper usa `ULMK_SYSCALL_4` para passar o
-[número da syscall](../../../include/ulmk/syscall_nr.h) e quatro palavras:
+O invólucro público `ulmk_notif_wait_timeout` em `microkernel.h` usa
+`ULMK_SYSCALL_4` para passar o número da syscall e quatro palavras:
 o identificador da notificação, a máscara, o endereço de `bits` e o prazo
 em milissegundos. A terceira palavra é um endereço, não uma cópia da saída.
 O servidor precisa manter essa memória válida durante toda a espera.
 
-[syscall_abi.h](../../../include/ulmk/syscall_abi.h) seleciona a convenção
+`syscall_abi.h` seleciona a convenção
 de chamada da arquitetura. Na entrada da trap, a camada de arquitetura
 preserva o contexto interrompido e entrega o mesmo número e vetor de
-argumentos a [`ulmk_kern_trap_syscall`](../../../kernel/kernel_main.c).
+argumentos a `ulmk_kern_trap_syscall`.
 As interrupções locais permanecem mascaradas durante a execução do kernel.
 Por isso, uma syscall bloqueante não pode ficar aqui à espera de uma
 interrupção local.
 
-[`ulmk_syscall_router`](../../../kernel/syscall/syscall_router.c) rejeita
+`ulmk_syscall_router` rejeita
 números fora da faixa e chamadas feitas de dentro de um callback de IRQ
 instalado por `attach`. As permissões dependem da operação: esperar uma
 notificação dispensa privilégio de driver; vincular a fonte exige esse
@@ -43,7 +42,7 @@ usados pela implementação.
 
 ## Acompanhe as duas saídas
 
-Em [notif.c](../../../kernel/notif/notif.c), `notif_wait_timeout_impl`
+Em `notif.c`, `notif_wait_timeout_impl`
 converte o prazo de milissegundos para ticks uma única vez. Zero milissegundos
 equivale a um tick. Um prazo fora do intervalo falha antes de consumir os bits
 pendentes. A partir daí, esperas com e sem prazo seguem o mesmo registro.
@@ -55,12 +54,12 @@ pendentes. A partir daí, esperas com e sem prazo seguem o mesmo registro.
   `notif_bits_outptr` no TCB, marca a thread como `BLOCKED`, registra quem
   espera e confere os bits de novo. Se nenhum corresponder à máscara,
   `ulmk_timeout_arm_ticks` insere o prazo da thread na
-  [roda de temporizadores](../../../kernel/time/timer_wheel.c). A função
+  roda de temporizadores. A função
   já pode retornar zero sem escrever em `bits`.
 
 Antes de devolver o resultado, a arquitetura chama
 `ulmk_kern_sched_dispatch(false)`. Se o servidor continua bloqueado, o
-[escalonador](../../../kernel/sched/sched.c) escolhe outra thread. Agora
+escalonador escolhe outra thread. Agora
 há dois caminhos para concluir a espera:
 
 | Quem chega primeiro | O que muda antes de tornar o servidor apto a executar |
@@ -75,7 +74,7 @@ interno pode, portanto, chegar quando ainda não há amostra.
 ## Conclua a trap original
 
 Quando o servidor volta à CPU,
-[`ulmk_kern_syscall_ret_resolve`](../../../kernel/kernel_main.c) primeiro
+`ulmk_kern_syscall_ret_resolve` primeiro
 consome um eventual `block_status` diferente de zero e limpa os ponteiros
 de saída salvos. Caso contrário, um `syscall_wake_ret` válido pode substituir
 a palavra do roteador, como ocorre quando uma notificação vence uma recepção
@@ -85,15 +84,22 @@ não indica uma nova amostra.
 
 Compare com `ulmk_thread_self()`: a função já pode fornecer o TID definitivo
 na hora. Mesmo assim, a saída ainda verifica se outra thread deve executar.
-Procure `ulmk_kern_trap_syscall` nos portes para [ARM](../../../arch/arm/arch.c),
-[RISC-V](../../../arch/riscv/arch.c) e [TriCore](../../../arch/tricore/arch.c)
+Procure `ulmk_kern_trap_syscall` nos portes para ARM,
+RISC-V e TriCore
 para conferir a mesma ordem de chamadas.
 
-O [caso de timeout do SDK](../../../tests/sdk_suite/notif_timeout/root_thread.c)
+O caso de timeout do SDK
 deixa a notificação sem sinal de propósito. A 1 kHz, 20 ms equivalem a
-20 ticks em [ulmk_ms_to_ticks](../../../kernel/time/sleep.c). Esse é o
+20 ticks em `ulmk_ms_to_ticks`. Esse é o
 prazo solicitado em ticks, não uma garantia de quando o servidor voltará à
 CPU. O contador de ciclos do roteador também não inclui o tempo fora da
 CPU depois da decisão de escalonamento.
+
+## Referência
+
+- API: [microkernel.h](../../../include/ulmk/microkernel.h) · [syscall_nr.h](../../../include/ulmk/syscall_nr.h) · [syscall_abi.h](../../../include/ulmk/syscall_abi.h)
+- Kernel: [kernel_main.c](../../../kernel/kernel_main.c) · [syscall_router.c](../../../kernel/syscall/syscall_router.c) · [notif.c](../../../kernel/notif/notif.c) · [timer_wheel.c](../../../kernel/time/timer_wheel.c) · [sched.c](../../../kernel/sched/sched.c) · [sleep.c](../../../kernel/time/sleep.c)
+- Portes: [arm](../../../arch/arm/arch.c) · [riscv](../../../arch/riscv/arch.c) · [tricore](../../../arch/tricore/arch.c)
+- SDK: [notif_timeout](../../../tests/sdk_suite/notif_timeout/root_thread.c)
 
 [Guia](index.md) · A seguir: [A vida de uma thread](threads.md)

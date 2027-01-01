@@ -6,7 +6,7 @@ The client wants one reading. Suppose the protocol assigns `label = 0x42`
 to a request and puts channel `3` in `words[0]`. A successful response
 has `label = 0xA11` and the sample in `words[0]`. The kernel knows neither
 label. It connects the two threads and moves an
-[`ulmk_msg_t`](../../../include/ulmk/microkernel.h): one 32-bit label and
+`ulmk_msg_t`: one 32-bit label and
 six 32-bit words. The server must validate the operation and channel.
 
 `ulmk_ep_call(ep, &msg)` uses the **same buffer** for request and reply.
@@ -21,7 +21,7 @@ success alone does not mean the conversion succeeded.
 
 An endpoint is a rendezvous, not a mailbox full of independent message
 copies. Timed and untimed calls share `call_endpoint` in
-[ep.c](../../../kernel/ipc/ep.c). It records `UL_BLOCKED_IPC_CALL`, the endpoint and the client's buffer
+`ep.c`. It records `UL_BLOCKED_IPC_CALL`, the endpoint and the client's buffer
 address in the TCB. Follow the two possible arrival orders:
 
 * **Client first.** The kernel appends the client's `ipc_node` to
@@ -63,7 +63,7 @@ of donations or a bound on nested service chains.
 `ep_reply_impl` checks for a caller still blocked in a call, restores the
 server's saved priority, writes the reply through the client's staged
 pointer, disarms its timer and enqueues it. At trap exit the client may
-preempt the server. The [SDK PI example](../../../tests/sdk_suite/ipc_pi/root_thread.c)
+preempt the server. The SDK PI example
 checks both 10 during service and 100 after reply.
 
 For a server handling one outstanding request at a time,
@@ -71,20 +71,20 @@ For a server handling one outstanding request at a time,
 If a server must also react to unsolicited events, `ulmk_ep_recv_or_notif`
 checks pending matching bits before queued callers. With neither ready,
 it registers both waits. A message clears the notification waiter;
-[`notif_signal_impl`](../../../kernel/notif/notif.c) removes the endpoint
+`notif_signal_impl` removes the endpoint
 node if the signal wins. Exactly one path supplies the result.
 
 ## When a reply never arrives
 
-* A [timed call](../../../tests/sdk_suite/ipc_timeout/root_thread.c) can
+* A timed call can
   expire even after delivery. `ep_call_timeout_cb` releases the client;
   it does not undo device work. A late reply cannot complete a caller
   no longer waiting. Use a protocol sequence number before retrying an
   operation with side effects.
 * `ep_destroy_impl` wakes threads **still queued** with `ULMK_EINVAL`.
   A request already accepted is a different case. When the server is
-  [killed mid-request](../../../tests/sdk_suite/kill_rendezvous/root_thread.c),
-  [`detach_waiter`](../../../kernel/thread/thread.c) can wake its blocked
+  killed mid-request,
+  `detach_waiter` can wake its blocked
   caller with `ULMK_ESRCH`.
 * `ep_grant_impl` currently checks that the endpoint and target exist;
   it does not install a per-client access list. Do not treat a successful
@@ -92,5 +92,11 @@ node if the signal wins. Exactly one path supplies the result.
 
 On [SMP](../../smp_spec.md), CPU0 orders the rendezvous and the wait
 queues. The server still runs on its own CPU.
+
+## Reference
+
+- API: [microkernel.h](../../../include/ulmk/microkernel.h)
+- Kernel: [ep.c](../../../kernel/ipc/ep.c) · [notif.c](../../../kernel/notif/notif.c) · [thread.c](../../../kernel/thread/thread.c)
+- SDK: [ipc_pi](../../../tests/sdk_suite/ipc_pi/root_thread.c) · [ipc_timeout](../../../tests/sdk_suite/ipc_timeout/root_thread.c) · [kill_rendezvous](../../../tests/sdk_suite/kill_rendezvous/root_thread.c)
 
 [Guide](index.md) · Next: [From interrupt to driver](irq.md)

@@ -46,20 +46,28 @@ placa: o anúncio serial sozinho não demonstra que os pinos mudaram.
 
 [Transcrição](../../assets/animations/06-led.txt) · Trecho real com pausas editadas.
 
-## Da raiz ao servidor
+## Da raiz à classe GPIO
 
-Os caminhos a seguir partem de `../ulmk_boards/tc275_lite/`.
+Os caminhos a seguir partem de `../ulmk_boards/tc275_lite/`, salvo indicação
+em contrário.
 
 1. Em `components/board_blinky/src/root_thread.c`, a raiz chama
    `ulmk_device_manager_init(info)` com o perfil `base`. Em
-   `board_services.c`, `gpio_init(0u)` inicia o
-   servidor antes da configuração dos LEDs.
+   `board_services.c`, `gpio_init(0u)` inicia o servidor da **classe** GPIO
+   antes da configuração dos LEDs. O BSP é dono dessa partida e do backend
+   de MMIO.
 2. `board_leds.c` converte LED1 e LED2 em P00.5 e P00.6. `board_leds_set`
-   inverte o nível antes de chamar `gpio_set`; `board_leds_get` desfaz a
-   inversão na leitura.
-3. `drivers/gpio/src/client.c` envia o pedido por `ulmk_ep_call`.
-   `drivers/gpio/src/server.c` trata `GPIO_MSG_SET`. O código que acessa o
-   periférico roda na thread do servidor, não na aplicação.
+   inverte o nível dos pinos ativos em baixo e chama o invólucro da placa
+   `gpio_set`. Esse invólucro preenche um `ulmk_dev_t` e chama
+   `ulmk_gpio_set`.
+3. `ulmk_gpio_set` vive em `ulmk_userspace_drivers/classes/gpio/client.c`.
+   Ele envia `GPIO_MSG_SET` por IPC. O servidor da classe, em
+   `classes/gpio/server.c`, trata esse opcode na própria thread e pede ao
+   backend do BSP em `drivers/gpio/src/hardware.c` que atue no pino.
+   O blinky nunca executa esse backend.
+
+O `drivers/gpio/src/client.c` da placa só encaminha à classe tipada.
+Procure `GPIO_MSG_SET` na classe, não no invólucro do BSP.
 
 ## Exercício: por que o comando não fica valendo?
 

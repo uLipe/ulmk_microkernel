@@ -14,6 +14,42 @@ messages through the kernel. Only the driver needs access to the console registe
 Recorded over UART on a TC275 Lite with edited pauses.
 [Transcript](docs/assets/animations/tc275-ping-pong.txt) · [Run ping-pong without a board](docs/en/learn/03-ipc.md)
 
+## Print one line without touching the device
+
+In the built-in `hello_world` program, the root thread starts the board
+services, creates a notification (`g_done`) and launches `hello_entry`.
+The new thread asks the console server to print, then signals root:
+
+<!-- example: components/hello_world/src/hello_world.c#greeting -->
+```c
+#define HELLO_DONE_BIT	(1u << 0)
+
+static ULMK_PRIVATE ulmk_notif_t g_done;
+
+static void hello_entry(void *arg)
+{
+	(void)arg;
+
+	board_console_puts("ulmk: hello from userspace — hello world!\n");
+	(void)ulmk_notif_signal(g_done, HELLO_DONE_BIT);
+	ulmk_thread_exit();
+}
+
+void hello_world_wait(void)
+{
+	uint32_t bits;
+
+	if (g_done != ULMK_NOTIF_INVALID)
+		(void)ulmk_notif_wait(g_done, HELLO_DONE_BIT, &bits);
+}
+```
+
+On QEMU RISC-V, look for `ulmk: hello from userspace — hello world!`
+and exit status 0. Check **both**: if notification creation fails,
+`hello_world_wait()` skips the wait and the simulator may exit too early.
+In a service, report startup failure before launching the worker and
+check the signal result so a waiting client cannot be left stranded.
+
 ## What makes ulmk different?
 
 - **Memory isolation.** Hardware memory protection lets you restrict each

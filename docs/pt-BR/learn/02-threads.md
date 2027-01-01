@@ -41,9 +41,51 @@ preempt: PASS
 
 ## Reconstrua a sequência
 
-Abra `tests/sdk_suite/preempt/root_thread.c`. A raiz cria `supervisor`
-(15) e lhe concede `ULMK_CAP_SPAWN`. Ele cria `worker_a` e `worker_b` (20)
-e `waiter` (5). Há duas notificações para separar ordem de serviço e recibo.
+A raiz cria `supervisor` (15) e lhe concede `ULMK_CAP_SPAWN`. Ele cria
+`worker_a` e `worker_b` (20) e `waiter` (5). Há duas notificações para
+separar ordem de serviço e recibo.
+
+O supervisor envia o pedido e confere o recibo. Em `sdk_spawn`, o
+argumento depois de `NULL` é a prioridade, seguida do tamanho da pilha
+e das capabilities.
+
+<!-- example: tests/sdk_suite/preempt/root_thread.c#wake-request -->
+```c
+	g_wake_notif = ulmk_notif_create();
+	g_done_notif = ulmk_notif_create();
+
+	sdk_spawn("worker_a", worker, NULL, 20u, 1024u, 0u);
+	sdk_spawn("worker_b", worker, NULL, 20u, 1024u, 0u);
+	sdk_spawn("waiter", high_prio_waiter, NULL, 5u, 1024u, 0u);
+
+	sdk_puts("preempt: signalling waiter\n");
+	ulmk_notif_signal(g_wake_notif, BIT_WAKE);
+
+	bits = 0u;
+	ulmk_notif_wait(g_done_notif, BIT_DONE, &bits);
+	g_stop = 1;
+
+	if (g_preempt_seen)
+		sdk_puts("preempt: PASS\n");
+	else
+		sdk_puts("preempt: FAIL\n");
+```
+
+Só o waiter grava a flag:
+
+<!-- example: tests/sdk_suite/preempt/root_thread.c#wake-receipt -->
+```c
+static void high_prio_waiter(void *arg)
+{
+	uint32_t bits;
+
+	(void)arg;
+	ulmk_notif_wait(g_wake_notif, BIT_WAKE, &bits);
+	g_preempt_seen = 1;
+	ulmk_notif_signal(g_done_notif, BIT_DONE);
+	ulmk_thread_exit();
+}
+```
 
 1. `high_prio_waiter` espera `BIT_WAKE` em `g_wake_notif`. Se o bit não
    chegou, ela deixa de competir pela CPU.
@@ -64,13 +106,19 @@ linha a cada troca de contexto.
 **Hipótese.** Os três textos não bastam para localizar a instrução exata em
 que o supervisor perdeu a CPU.
 
-**Roteiro.** Desenhe duas sequências: em uma, `waiter` responde antes de o
-supervisor chamar `ulmk_notif_wait`; na outra, ele já espera o recibo. Marque
-os pontos que chamam `sdk_puts`. Compare com a captura.
+**Roteiro.** Em `tests/sdk_suite/preempt/root_thread.c`, troque apenas
+`5u` por `16u` na chamada `sdk_spawn("waiter", …)` acima. Repita o
+comando e depois restaure `5u`. Deixe os dois trabalhadores em 20.
 
-**Confira.** Ambas as sequências explicam as mesmas três linhas. A espera e a
-variável demonstram que houve resposta; a política de prioridade explica a
-ordem esperada. Medir a latência exigiria outra observação.
+**Confira.** Com 5, o waiter pode executar antes de o supervisor pedir o
+recibo. Com 16, ele espera o supervisor em 15 bloquear; `BIT_WAKE` já
+está pendente quando o waiter começa. As duas execuções imprimem as
+mesmas três linhas. A flag confirma uma resposta, não a latência da
+preempção.
+
+## Referência
+
+[Cliente completo do preempt](../../../tests/sdk_suite/preempt/root_thread.c)
 
 Aprofunde-se na [API de threads e notificações](../../api_spec.pt-BR.md) e no
 [guia do desenvolvedor](../developer-guide/index.md).

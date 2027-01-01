@@ -18,7 +18,7 @@ explains both the apparent stall and the mechanics of a context switch.
 
 ## Before the first instruction
 
-After early startup, [`ulmk_kern_main`](../../../kernel/kernel_main.c)
+After early startup, `ulmk_kern_main`
 installs `ulmk_bitmap_rt_class`, prepares one idle thread per CPU at
 priority 255 and creates root on CPU0. Root is the initial userspace
 thread, with driver privilege and all capability flags. The kernel starts
@@ -26,9 +26,9 @@ the first context with `ulmk_sched_start`; root supplies system policy
 through `ulmk_root_thread(info)`.
 
 Root initializes the driver's endpoint and starts the server with
-[`ulmk_thread_create`](../../../include/ulmk/microkernel.h). Follow
-`ULMK_SYS_THREAD_SPAWN` from the [router](../../../kernel/syscall/syscall_router.c)
-to [`ulmk_kern_thread_spawn`](../../../kernel/thread/thread.c):
+`ulmk_thread_create`. Follow
+`ULMK_SYS_THREAD_SPAWN` from the router
+to `ulmk_kern_thread_spawn`:
 
 1. The router requires driver privilege and `ULMK_CAP_SPAWN`. Failure
    returns `ULMK_EPERM` encoded in the TID word. Check for that value as
@@ -52,7 +52,7 @@ blocks. The server at 100 can now run, receive the request and wait for
 the device. If nobody else is ready, idle runs. It waits for interrupts;
 it never selects the next thread.
 
-Read [bitmap_rt.c](../../../kernel/sched/bitmap_rt.c) as a set of FIFO
+Read `bitmap_rt.c` as a set of FIFO
 queues. Priority 100 is in group 3, offset 4, because `100 = 3 × 32 + 4`.
 One summary bit says group 3 is nonempty. A second bitmap identifies the
 active priorities in that group. `bitmap_rt_peek_next` inspects the best
@@ -63,7 +63,7 @@ group bit. A tick alone does not promise round-robin service.
 ## A wake is not a switch
 
 When the sample arrives, `ulmk_sched_enqueue` in
-[sched.c](../../../kernel/sched/sched.c) makes work available to the
+`sched.c` makes work available to the
 affinity CPU. Local enqueue can set `needs_resched`; remote enqueue posts
 a wake and sends an interprocessor interrupt (IPI). Neither operation
 transfers control directly to driver code.
@@ -93,8 +93,14 @@ calling `ulmk_thread_exit()` still uses its own context, so `ulmk_kern_exit`
 marks it `DEAD` and schedules cleanup for later. Look for `sched_reap_dead`
 and `ulmk_thread_free` to see why an exit and a free are separate events.
 
-Compare the SDK's [lifecycle](../../../tests/sdk_suite/thread_lifecycle/root_thread.c)
-and [scheduling order](../../../tests/sdk_suite/sched_order/root_thread.c)
+Compare the SDK's lifecycle
+and scheduling order
 cases. To see why the server at 100 may actually run at 10, follow the call.
+
+## Reference
+
+- Kernel: [kernel_main.c](../../../kernel/kernel_main.c) · [syscall_router.c](../../../kernel/syscall/syscall_router.c) · [thread.c](../../../kernel/thread/thread.c) · [bitmap_rt.c](../../../kernel/sched/bitmap_rt.c) · [sched.c](../../../kernel/sched/sched.c)
+- API: [microkernel.h](../../../include/ulmk/microkernel.h)
+- SDK: [thread_lifecycle](../../../tests/sdk_suite/thread_lifecycle/root_thread.c) · [sched_order](../../../tests/sdk_suite/sched_order/root_thread.c)
 
 [Guide](index.md) · Next: [A message and a borrowed priority](ipc.md)

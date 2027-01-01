@@ -43,11 +43,31 @@ de compilação, troque `--component board_blinky` por `--component ping_pong
 
 ## Leia os dois lados da chamada
 
-Em `../ulmk_apps/ping_pong/src/root_thread.c`, a raiz inicia os serviços e
-chama `ping_pong_init`. Abra `../ulmk_apps/ping_pong/src/ping_pong.c`:
+Na demonstração, a raiz inicia os serviços da placa e chama `ping_pong_init`.
+Esse inicializador cria o endpoint antes de qualquer trabalhador. O caso
+do SDK `ipc_pi` usa o mesmo encontro, sem o temporizador. O cliente
+preenche um rótulo e bloqueia até a resposta sobrescrever o buffer:
 
-1. A inicialização cria `g_ep` antes das threads. `pong_entry` espera em
-   `ulmk_ep_recv`, que lhe entrega a mensagem e a identidade `sender`.
+<!-- example: tests/sdk_suite/ipc_pi/root_thread.c#call -->
+```c
+	m.label = 0x42u;
+	g_call_ok = (ulmk_ep_call(g_ep, &m) == ULMK_OK && m.label == 0xA11u);
+```
+
+O servidor recebe o pedido, registra a prioridade durante o atendimento e
+responde **àquele chamador**, não ao identificador do endpoint:
+
+<!-- example: tests/sdk_suite/ipc_pi/root_thread.c#receive-reply -->
+```c
+	if (ulmk_ep_recv(g_ep, &m, &sender) != ULMK_OK)
+		ulmk_thread_exit();
+	g_prio_during = ulmk_thread_priority_get(ulmk_thread_self());
+	m.label = 0xA11u;
+	(void)ulmk_ep_reply(sender, &m);
+```
+
+1. `pong_entry` espera em `ulmk_ep_recv`, que lhe entrega a mensagem e a
+   identidade `sender`.
 2. `ping_entry` chama `board_timer_sleep_us`, põe o rótulo 1 em `label` e
    faz `msg.words[0] = seq++`. Na primeira vez, viaja o valor 0 e `seq`
    passa a valer 1. `ulmk_ep_call` bloqueia o cliente.

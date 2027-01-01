@@ -31,6 +31,7 @@
  * stub/board_services_stub.c (weak no-op). */
 void board_services_init(const ulmk_boot_info_t *info);
 
+/* doc:start boot-hello */
 void ulmk_root_thread(const ulmk_boot_info_t *info)
 {
 	board_services_init(info);
@@ -41,3 +42,4 @@ void ulmk_root_thread(const ulmk_boot_info_t *info)
 #endif
 	ulmk_thread_exit();
 }
+/* doc:end boot-hello */

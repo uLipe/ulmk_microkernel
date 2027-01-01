@@ -87,6 +87,7 @@ static void test_revoke(void)
 	g_page[0] = 1u;
 	g_go = ulmk_notif_create();
 
+	/* doc:start remote-reader */
 	tid = spawn_cpu1("reader", reader, ULMK_CAP_NONE);
 	if (tid == ULMK_TID_INVALID)
 		fail("spawn reader");
@@ -109,6 +110,7 @@ static void test_revoke(void)
 	if (ulmk_thread_priority_get(tid) != ULMK_ESRCH)
 		fail("reader not killed");
 	board_console_puts("smp_mem_shootdown: revoke ok\n");
+	/* doc:end remote-reader */
 }
 
 static void test_kill(void)

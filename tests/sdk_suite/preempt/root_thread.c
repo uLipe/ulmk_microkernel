@@ -17,6 +17,7 @@ static void worker(void *arg)
 	ulmk_thread_exit();
 }
 
+/* doc:start wake-receipt */
 static void high_prio_waiter(void *arg)
 {
 	uint32_t bits;
@@ -27,6 +28,7 @@ static void high_prio_waiter(void *arg)
 	ulmk_notif_signal(g_done_notif, BIT_DONE);
 	ulmk_thread_exit();
 }
+/* doc:end wake-receipt */
 
 static void supervisor(void *arg)
 {
@@ -35,6 +37,7 @@ static void supervisor(void *arg)
 	(void)arg;
 	sdk_puts("preempt: start\n");
 
+	/* doc:start wake-request */
 	g_wake_notif = ulmk_notif_create();
 	g_done_notif = ulmk_notif_create();
 
@@ -53,6 +56,7 @@ static void supervisor(void *arg)
 		sdk_puts("preempt: PASS\n");
 	else
 		sdk_puts("preempt: FAIL\n");
+	/* doc:end wake-request */
 	ulmk_thread_exit();
 }
 

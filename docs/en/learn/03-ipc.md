@@ -43,12 +43,31 @@ command, replace `--component board_blinky` with `--component ping_pong
 
 ## Read both ends of the call
 
-In `../ulmk_apps/ping_pong/src/root_thread.c`, root starts services and
-calls `ping_pong_init`. Open `../ulmk_apps/ping_pong/src/ping_pong.c`:
+In the demo, root starts board services and calls `ping_pong_init`. That
+initializer creates the endpoint before either worker runs. The SDK case
+`ipc_pi` uses the same rendezvous without the timer. The client fills a
+label and blocks until the reply overwrites the buffer:
 
-1. Initialization creates `g_ep` before the threads. `pong_entry` waits in
-   `ulmk_ep_recv`, which supplies the message and the sender's identity,
-   `sender`.
+<!-- example: tests/sdk_suite/ipc_pi/root_thread.c#call -->
+```c
+	m.label = 0x42u;
+	g_call_ok = (ulmk_ep_call(g_ep, &m) == ULMK_OK && m.label == 0xA11u);
+```
+
+The server receives that request, records its priority during service and
+replies to **that caller**, not to the endpoint handle:
+
+<!-- example: tests/sdk_suite/ipc_pi/root_thread.c#receive-reply -->
+```c
+	if (ulmk_ep_recv(g_ep, &m, &sender) != ULMK_OK)
+		ulmk_thread_exit();
+	g_prio_during = ulmk_thread_priority_get(ulmk_thread_self());
+	m.label = 0xA11u;
+	(void)ulmk_ep_reply(sender, &m);
+```
+
+1. `pong_entry` waits in `ulmk_ep_recv`, which supplies the message and the
+   sender's identity, `sender`.
 2. `ping_entry` calls `board_timer_sleep_us`, sets `label` to 1 and executes
    `msg.words[0] = seq++`. The first message carries 0 and `seq` becomes 1.
    `ulmk_ep_call` blocks the client.

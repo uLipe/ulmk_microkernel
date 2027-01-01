@@ -36,7 +36,7 @@ git clone git@github.com:uLipe/ulmk_microkernel.git ulmk
 cd ulmk
 ```
 
-The [`dev.py` script](../../../tools/dev.py) sets up the build environment
+The `dev.py` script sets up the build environment
 automatically. The first run needs internet access and may take 20–30 minutes
 to build the Docker image. Later runs reuse that image. The container includes
 CMake, Ninja, the cross-compilers and the QEMU simulator. You don't need to
@@ -54,7 +54,7 @@ The first command builds just the `hello_world` example with the kernel and
 virtual board support. When you see `Build OK`, the firmware is at
 `../build/ulipe-riscv-qemu_riscv_virt/ulmk` on your computer, outside the
 repository. The second command runs that file in QEMU. Check that the
-boot banner shows `Board : qemu_riscv_virt`. Then look for these three
+boot banner names `qemu_riscv_virt` under `Board`. Then look for these three
 lines among the messages that follow:
 
 ```text
@@ -69,15 +69,29 @@ ulmk: hello from userspace — hello world!
 
 ## 4. Prove which thread printed it
 
-In [hello_world.c](../../../components/hello_world/src/hello_world.c), replace
-`hello world!` in the string with your name. Repeat **both commands from
-step 3**: `build qemu` alone reuses the previous executable. The boot messages
-stay the same. Only the last line changes.
+The root thread starts the board services and launches the greeting thread.
+On this board `ULMK_CONFIG_SIM_EXIT` is enabled:
 
-The [root thread](../../../components/hello_world/src/root_thread.c)
-initializes board services and starts the greeting thread. On this board it
-waits for a completion signal before stopping the simulator with status 0.
-That wait explains why the last line survives even though the program exits.
+<!-- example: components/hello_world/src/root_thread.c#boot-hello -->
+```c
+void ulmk_root_thread(const ulmk_boot_info_t *info)
+{
+	board_services_init(info);
+	hello_world_init(info);
+#if ULMK_CONFIG_SIM_EXIT
+	hello_world_wait();
+	ulmk_board_sim_exit(0);
+#endif
+	ulmk_thread_exit();
+}
+```
+
+Root waits for completion before stopping the simulator with status 0.
+The greeting comes from `hello_entry`, which signals completion **after**
+the console call. In `components/hello_world/src/hello_world.c`, replace
+`hello world!` in `board_console_puts()` with your name. Repeat **both commands
+from step 3**: `build qemu` alone reuses the previous executable. Of the
+three lines above, only the last should change.
 
 ## If you see something else
 
@@ -88,6 +102,11 @@ That wait explains why the last line survives even though the program exits.
 Continue with [the practical lessons](../learn/index.md) or [build your own component](../user-guide/index.md).
 To switch boards or understand how the firmware is built, see the
 [build system guide](../../build_system_spec.md).
+
+## Reference
+
+- Build: [dev.py](../../../tools/dev.py)
+- Userspace: [hello_world.c](../../../components/hello_world/src/hello_world.c) · [root_thread.c](../../../components/hello_world/src/root_thread.c)
 
 ---
 

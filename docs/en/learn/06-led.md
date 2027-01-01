@@ -47,20 +47,25 @@ board: the serial banner alone doesn't show that the pins changed.
 
 [Transcript](../../assets/animations/06-led.txt) · Recorded excerpt with edited pauses.
 
-## From root to server
+## From root to the GPIO class
 
-The following paths start at `../ulmk_boards/tc275_lite/`.
+The following paths start at `../ulmk_boards/tc275_lite/` unless noted.
 
 1. In `components/board_blinky/src/root_thread.c`, root calls
    `ulmk_device_manager_init(info)` with the `base` profile. In
-   `board_services.c`, `gpio_init(0u)` starts the
-   server before LED configuration.
+   `board_services.c`, `gpio_init(0u)` starts the GPIO **class** server
+   before LED configuration. The BSP owns that start and the MMIO backend.
 2. `board_leds.c` maps LED1 and LED2 to P00.5 and P00.6. `board_leds_set`
-   inverts the level before calling `gpio_set`; `board_leds_get` reverses
-   that translation on reads.
-3. `drivers/gpio/src/client.c` sends the request through `ulmk_ep_call`.
-   `drivers/gpio/src/server.c` handles `GPIO_MSG_SET`. Peripheral access
-   runs on the server thread, not on the application's thread.
+   inverts the level for the active-low pins, then calls the board wrapper
+   `gpio_set`. That wrapper fills an `ulmk_dev_t` and calls `ulmk_gpio_set`.
+3. `ulmk_gpio_set` lives in `ulmk_userspace_drivers/classes/gpio/client.c`.
+   It sends `GPIO_MSG_SET` over IPC. The class server in
+   `classes/gpio/server.c` handles that opcode on its own thread and asks
+   the BSP backend in `drivers/gpio/src/hardware.c` to drive the pin.
+   Blinky never executes that backend.
+
+The board `drivers/gpio/src/client.c` only forwards to the typed class.
+Look for `GPIO_MSG_SET` in the class, not in the BSP shim.
 
 ## Exercise: why doesn't the command stick?
 

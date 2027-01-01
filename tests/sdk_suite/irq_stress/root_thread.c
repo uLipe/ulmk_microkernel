@@ -52,6 +52,7 @@ static void check(const char *name, int ok)
 
 #define CHECK(name, cond) check((name), (cond) ? 1 : 0)
 
+/* doc:start bind-line */
 static int bind_enable(uint8_t srpn, ulmk_notif_t n, uintptr_t src)
 {
 	int rc;
@@ -61,6 +62,7 @@ static int bind_enable(uint8_t srpn, ulmk_notif_t n, uintptr_t src)
 		return rc;
 	return ulmk_irq_enable(srpn);
 }
+/* doc:end bind-line */
 
 static void irq_consumer(void *arg)
 {
@@ -130,6 +132,7 @@ static void run_flood(void)
 
 static void run_ooo_ack(void)
 {
+	/* doc:start two-events */
 	uint32_t bits = 0u;
 	int      rc;
 
@@ -144,6 +147,7 @@ static void run_ooo_ack(void)
 	rc = ulmk_notif_wait(g_irq, IRQ_MASK, &bits);
 	CHECK("ooo_again", rc == ULMK_OK && (bits & IRQ_MASK));
 	CHECK("ooo_ack3", ulmk_irq_ack(UL_IRQ_SRPN_A) == ULMK_OK);
+	/* doc:end two-events */
 }
 
 static void run_rebind(void)

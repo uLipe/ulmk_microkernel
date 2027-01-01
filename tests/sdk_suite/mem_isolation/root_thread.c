@@ -74,6 +74,7 @@ static void kread_trigger(void *arg)
 	ulmk_thread_exit();
 }
 
+/* doc:start probe-read */
 static void addr_trigger(void *arg)
 {
 	volatile uint32_t val;
@@ -87,6 +88,7 @@ static void addr_trigger(void *arg)
 	ulmk_notif_signal(g_sync, BIT_ALIVE);
 	ulmk_thread_exit();
 }
+/* doc:end probe-read */
 
 static int probe_run(const char *label, ulmk_tid_t tid)
 {
@@ -99,6 +101,7 @@ static int probe_run(const char *label, ulmk_tid_t tid)
 		return 0;
 	}
 
+	/* doc:start probe-witness */
 	ulmk_notif_signal(g_sync, BIT_GO);
 	if (ulmk_notif_wait(g_sync, BIT_ARMED, &bits) != ULMK_OK) {
 		sdk_puts("mem_isolation: FAIL arm ");
@@ -120,6 +123,7 @@ static int probe_run(const char *label, ulmk_tid_t tid)
 	sdk_puts(label);
 	sdk_puts(" (access allowed)\n");
 	return 0;
+	/* doc:end probe-witness */
 }
 
 static int probe_denied(const char *label, const char *name,
